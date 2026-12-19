@@ -295,3 +295,14 @@ def test_topics_have_their_own_form(vault, monkeypatch):
     assert post(f"/item/{i}", set_topics="1") == 303 and has(i) == set() and post(f"/item/{i}", set_topics="1", newtopic="a//b") == 400
     assert post(f"/note/{n}", set_topics="1", topic=["ai"], newtopic="fresh") == 303 and has(n, "note") == {"ai", "fresh"}
     h = t.get(f"/item/{i}").text; assert "picktopic" not in h and h.count('value="ai/evals"') == 1 and "picktopic" in t.get("/inbox").text
+
+def test_filter_by_title(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    with db.tx() as c:
+        for k, x in enumerate(("Scaling Laws for Models", "AI models that scale", "100% safe_AI")): W.add(c, f"https://a.org/{k}", x)
+    hits = lambda q: [x for x in ("Scaling Laws for Models", "AI models that scale", "100% safe_AI") if f">{x}</a>" in t.get("/inbox", params=dict(q=q)).text]
+    assert hits("") == hits(" ") and len(hits("")) == 3 and len(hits("MODELS")) == 2 and hits("models laws") == ["Scaling Laws for Models"]
+    assert hits("%") == hits("_") == ["100% safe_AI"] and hits("zebra") == [] and "No titles match" in t.get("/inbox?q=zebra").text
+    assert 'name="back" value="/inbox?q=ai+models"' in t.get("/inbox?q=ai+models").text

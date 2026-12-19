@@ -85,13 +85,13 @@ def home(req, c, form):
 
 @page
 def inbox(req, c, form):
-    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; kind = g.get("kind") or None; tbr = req.url.path == "/to-read"; st = "to-read" if tbr else "read" if req.url.path == "/finished" else "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0)); sort = g.get("sort") if g.get("sort") in SORTS else None
+    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; kind = g.get("kind") or None; q = " ".join(g.get("q", "").split())[:200]; tbr = req.url.path == "/to-read"; st = "to-read" if tbr else "read" if req.url.path == "/finished" else "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0)); sort = g.get("sort") if g.get("sort") in SORTS else None
     H = "regexp_replace(substring(w.url from '://([^/:]+)'), '^www\\.', '')"
-    wh = f"WHERE w.status = %(st)s AND (w.status <> 'to-read' OR w.position IS NULL) AND (%(kind)s::text IS NULL OR w.kind = %(kind)s) AND (%(host)s::text IS NULL OR {H} = %(host)s) AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER}))"
-    a = dict(st=st, kind=kind, host=host, topic=topic, off=n * PAGE)
+    wh = f"WHERE w.status = %(st)s AND (w.status <> 'to-read' OR w.position IS NULL) AND NOT EXISTS (SELECT 1 FROM unnest(%(words)s::text[]) x WHERE strpos(lower(w.title), x) = 0) AND (%(kind)s::text IS NULL OR w.kind = %(kind)s) AND (%(host)s::text IS NULL OR {H} = %(host)s) AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER}))"
+    a = dict(st=st, words=q.lower().split(), kind=kind, host=host, topic=topic, off=n * PAGE)
     items = c.execute(CARD + wh + f" ORDER BY {SORTS[sort][1] if sort else 'w.decided_at DESC NULLS LAST, w.id DESC' if tbr else 'w.finished DESC NULLS LAST, w.id DESC' if st == 'read' else 'w.processed_at IS NULL, w.id'} LIMIT {PAGE} OFFSET %(off)s", a).fetchall(); total = c.execute("SELECT count(*) n FROM works w " + wh, a).fetchone()["n"]
-    link = lambda **k: req.url.path + "?" + urlencode({x: y for x, y in (dict(topic=topic, kind=kind, site=host, show=st if st == "set-aside" else None, sort=sort, page=n or None) | k).items() if y})
-    return "inbox.html", dict(items=items, total=total, st=st, kind=kind, sort=sort, topic=topic, site=host, topics=all_topics(c), prev=link(page=n - 1) if n else None, next=link(page=n + 1) if (n + 1) * PAGE < total else None, url=link(),
+    link = lambda **k: req.url.path + "?" + urlencode({x: y for x, y in (dict(q=q, topic=topic, kind=kind, site=host, show=st if st == "set-aside" else None, sort=sort, page=n or None) | k).items() if y})
+    return "inbox.html", dict(items=items, total=total, st=st, q=q, kind=kind, sort=sort, topic=topic, site=host, topics=all_topics(c), prev=link(page=n - 1) if n else None, next=link(page=n + 1) if (n + 1) * PAGE < total else None, url=link(),
         sites=c.execute(f"SELECT {H} site, count(*) n FROM works w WHERE status = %s AND (status <> 'to-read' OR position IS NULL) GROUP BY 1 ORDER BY 2 DESC, 1", (st,)).fetchall())
 
 @page
