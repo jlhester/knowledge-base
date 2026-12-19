@@ -164,24 +164,36 @@ def test_up_next(vault, monkeypatch):
     from starlette.testclient import TestClient
     from kb import web
     monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
-    def order():
-        with db.tx() as c: return "".join(r["title"] for r in c.execute("SELECT title FROM works WHERE status = 'to-read' ORDER BY position"))
-    with db.tx() as c: ids = {x: W.add(c, f"https://a.org/{x}", x, "to-read" if x in "ABCD" else "inbox")[0] for x in "ABCDEFG"}
+    def names(where):
+        with db.tx() as c: return "".join(r["title"] for r in c.execute(f"SELECT title FROM works WHERE {where}"))
+    order = lambda: names("position IS NOT NULL ORDER BY position"); tbr = lambda: names("status = 'to-read' AND position IS NULL ORDER BY title")
+    with db.tx() as c: ids = {x: W.add(c, f"https://a.org/{x}", x, "to-read" if x in "ABCD" else "inbox")[0] for x in "ABCDEFGH"}
     post = lambda u, **k: t.post(u, data={a: ids.get(v, v) if isinstance(v, str) else [ids[x] for x in v] for a, v in k.items()}, headers={"origin": "http://localhost"}, follow_redirects=False).status_code
-    assert order() == "ABCD"
-    assert post("/queue", id="D", before="B") == 303 and order() == "ADBC" and post("/queue", id="A", after="C") == 303 and order() == "DBCA"
-    assert post("/queue", id="C", act="top") == 303 and order() == "CDBA"
-    assert post("/queue", id="D", act="remove") == 303 and order() == "CBA" and post("/queue", id="D", act="add") == 303 and order() == "CBAD"
-    assert post("/queue", id="E", before="A") == 400 and post("/queue", id="A", before="E") == 400 and post("/queue", id="A", before="A") == 400 and order() == "CBAD"
-    assert post("/triage", id=["E", "F"], act="soon") == 303 and order() == "EFCBAD" and post("/triage", id=["G"], act="keep") == 303 and order() == "EFCBADG"
-    assert post("/item/%d" % ids["E"], only_status="reading") == 303 and order() == "FCBADG"
-    with db.tx() as c: W.set_status(c, ids["F"], "dropped")
-    assert post("/add", url="https://a.org/F", back="/?edit=1") == 303 and order() == "CBADGF"
-    db.init(); assert order() == "CBADGF"
-    h = t.get("/?edit=1").text; assert h.index(">C<") < h.index(">B<") < h.index(">F<") and "Edit list" in t.get("/").text
+    assert order() == "" and tbr() == "ABCD"
+    assert post("/triage", id=["A", "B", "C"], act="next", back="/to-read") == 303 and order() == "ABC" and tbr() == "D"
+    assert post("/queue", id="D", act="add") == 303 and order() == "ABCD" and post("/queue", id="D", before="B") == 303 and order() == "ADBC"
+    assert post("/queue", id="A", after="C") == 303 and order() == "DBCA" and post("/queue", id="C", act="top") == 303 and order() == "CDBA"
+    assert post("/queue", id="D", act="remove") == 303 and order() == "CBA" and tbr() == "D"
+    assert post("/queue", id="E", before="A") == 400 and post("/queue", id="A", before="D") == 400 and post("/queue", id="A", before="A") == 400 and order() == "CBA"
+    assert post("/triage", id=["E"], act="next") == 303 and order() == "CBAE" and post("/triage", id=["F", "G"], act="keep") == 303 and order() == "CBAE" and tbr() == "DFG"
+    assert post("/item/%d" % ids["C"], only_status="reading") == 303 and order() == "BAE" and post("/queue", id="H", act="add") == 303 and order() == "BAEH"
+    assert post("/triage", id=["F"], act="drop") == 303 and tbr() == "DG" and post("/add", url="https://a.org/F", back="/?edit=1", next="1") == 303 and order() == "BAEHF"
+    assert post("/add", url="https://a.org/new") == 303 and order() == "BAEHF"
+    db.init(); assert order() == "BAEHF"
+    has = lambda u, x: f">{x}</a>" in t.get(u).text
+    assert has("/to-read", "D") and not has("/to-read", "B") and has("/", "B") and not has("/", "D") and has("/?edit=1", "B") and not has("/inbox", "D")
+    assert "To be read (3)" in t.get("/").text and t.get("/to-read?sort=added-old").status_code == 200
 
 def test_icons():
     from starlette.testclient import TestClient
     from kb import web
     t = TestClient(web.app, base_url="http://localhost")
     for p in ("/favicon.svg", "/apple-touch-icon.png"): assert t.get(p).headers["content-type"].startswith("image/")
+
+def test_triage_tab_hides_when_empty(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost"); tab = lambda: 'href="/inbox"' in t.get("/").text.split("</nav>")[0]
+    assert not tab() and "show=set-aside" in t.get("/to-read").text
+    with db.tx() as c: W.add(c, "https://a.org/z", "Z")
+    assert tab()

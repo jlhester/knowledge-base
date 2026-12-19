@@ -34,8 +34,8 @@ def add(c, url, title="", status="inbox", triage=False):
     u = fetch.canonical(url); r = c.execute("SELECT id, status FROM works WHERE url = %s", (u,)).fetchone()
     if r: return r["id"], False
     why = not_article(u) if triage else None
-    r = c.execute("INSERT INTO works(kind, title, url, status, problem, position) VALUES (%s,%s,%s,%s,%s, CASE WHEN %s THEN (SELECT coalesce(max(position), 0) + 1 FROM works) END) RETURNING id",
-        ("video" if "youtube.com/watch" in u else "article", title or u, u, "set-aside" if why else status, why, status == "to-read" and not why)).fetchone()
+    r = c.execute("INSERT INTO works(kind, title, url, status, problem) VALUES (%s,%s,%s,%s,%s) RETURNING id",
+        ("video" if "youtube.com/watch" in u else "article", title or u, u, "set-aside" if why else status, why)).fetchone()
     return r["id"], True
 
 def import_bookmarks(c, path):
@@ -108,13 +108,13 @@ def next_unprocessed(c):
     r = c.execute("SELECT id FROM works WHERE processed_at IS NULL AND url IS NOT NULL AND kind <> 'book' AND status IN ('inbox','to-read','reading','read') ORDER BY status = 'inbox', id LIMIT 1").fetchone()
     return r and r["id"]
 
-def place(c, ids, before=None, after=None):
-    """Move to-read items next to another one, or to the top, and renumber the list."""
-    q = [r["id"] for r in c.execute("SELECT id FROM works WHERE status = 'to-read' ORDER BY position NULLS LAST, id FOR UPDATE")]
-    if not set(ids) <= set(q) or (before or after) in ids: raise ValueError("that item isn't in Up next any more, so reload the page")
-    q = [i for i in q if i not in ids]; near = before or after
+def place(c, ids, before=None, after=None, end=False):
+    """Put to-read items in Up next, or move them: next to another one, at the top, or at the end. Then renumber the list."""
+    rows = c.execute("SELECT id, position FROM works WHERE status = 'to-read' ORDER BY position NULLS LAST, id FOR UPDATE").fetchall()
+    if not set(ids) <= {r["id"] for r in rows} or (before or after) in ids: raise ValueError("that item isn't on your reading list any more, so reload the page")
+    q = [r["id"] for r in rows if r["position"] is not None and r["id"] not in ids]; near = before or after
     if near and near not in q: raise ValueError("the list has changed, so reload the page")
-    at = q.index(near) + (not before) if near else 0
+    at = q.index(near) + (not before) if near else len(q) if end else 0
     q[at:at] = ids
     c.execute("UPDATE works w SET position = x.n FROM unnest(%s::int[]) WITH ORDINALITY x(id, n) WHERE w.id = x.id", (q,))
 
@@ -125,7 +125,6 @@ def set_status(c, wid, status):
         started = CASE WHEN %(s)s IN ('reading','read') THEN coalesce(started, current_date) ELSE started END,
         finished = CASE WHEN %(s)s = 'read' THEN coalesce(finished, current_date) WHEN %(s)s = 'reading' THEN NULL ELSE finished END WHERE id = %(i)s""", dict(s=status, i=wid))
     if status != "to-read": c.execute("UPDATE works SET position = NULL WHERE id = %s", (wid,))
-    elif old != "to-read": c.execute("UPDATE works SET position = (SELECT coalesce(max(position), 0) + 1 FROM works) WHERE id = %s", (wid,))
     if status in ("to-read", "reading", "read") and old in ("inbox", "set-aside"):
         c.execute("UPDATE work_topics SET state = 'accepted' WHERE work_id = %s", (wid,))
     if status in ("to-read", "reading", "read", "inbox") and old == "set-aside": c.execute("UPDATE works SET problem = NULL WHERE id = %s", (wid,))

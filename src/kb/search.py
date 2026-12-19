@@ -25,7 +25,7 @@ def search(c, q, topic=None, status=None, kind=None, origin=None, limit=20, any_
     for ids in (text, vec):
         for k, i in enumerate(ids): score[i] = score.get(i, 0) + 1 / (60 + k)
     top = sorted(score, key=lambda i: -score[i])[:limit * 4]
-    rows = {r["id"]: r for r in c.execute("""SELECT c.id, c.heading, c.text, c.origin, n.id note_id, n.path, n.title note_title, n.kind note_kind, w.id work_id, w.title work_title, w.status, w.url, coalesce(w.kind, n.kind) kind
+    rows = {r["id"]: r for r in c.execute("""SELECT c.id, c.heading, c.text, c.origin, n.id note_id, n.path, n.title note_title, n.kind note_kind, w.id work_id, w.title work_title, w.status, w.position, w.url, coalesce(w.kind, n.kind) kind
         FROM chunks c LEFT JOIN notes n ON n.id = c.note_id LEFT JOIN works w ON w.id = coalesce(c.work_id, n.work_id) WHERE c.id = ANY(%s)""", (top,))}
     out, per = [], {}
     for i in top:  # at most two passages from the same item

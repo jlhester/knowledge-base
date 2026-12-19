@@ -54,7 +54,7 @@ def page(fn):
         if isinstance(r, tuple):
             name, ctx = r
             def inbox():
-                with tx() as c: return c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status IN ('inbox','to-read','reading') AND processed_at IS NULL AND kind <> 'book') waiting FROM works").fetchone()
+                with tx() as c: return c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status = 'to-read' AND position IS NULL) tbr, count(*) FILTER (WHERE status IN ('inbox','to-read','reading') AND processed_at IS NULL AND kind <> 'book') waiting FROM works").fetchone()
             return tpl.TemplateResponse(req, name, ctx | {"counts": await run_in_threadpool(inbox), "here": req.url.path})
         return r
     return run
@@ -69,36 +69,38 @@ async def icon(req): return FileResponse(Path(__file__).parent / "static" / req.
 def home(req, c, form):
     topic = req.query_params.get("topic") or None; kind = req.query_params.get("kind") or None
     f = f" AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER})) AND (%(kind)s::text IS NULL OR w.kind = %(kind)s)"
-    a = dict(topic=topic, kind=kind); sort = req.query_params.get("sort"); order = SORTS.get(sort, ("", "w.position NULLS LAST, w.id"))[1]; edit = bool(req.query_params.get("edit")) and sort not in SORTS
+    a = dict(topic=topic, kind=kind); sort = req.query_params.get("sort"); order = SORTS.get(sort, ("", "w.position"))[1]; edit = bool(req.query_params.get("edit")) and sort not in SORTS
     return "home.html", dict(reading=c.execute(CARD + "WHERE status = 'reading'" + f + " ORDER BY started DESC NULLS LAST", a).fetchall(), topics=all_topics(c), topic=topic, kind=kind, sort=sort,
-        next=c.execute(CARD + "WHERE status = 'to-read'" + f + f" ORDER BY {order} LIMIT {1000 if edit else 100}", a).fetchall(), edit=edit, here_url="/?" + urlencode({k: x for k, x in dict(topic=topic, kind=kind, edit=1).items() if x}), list_url="/?" + urlencode({k: x for k, x in dict(topic=topic, kind=kind).items() if x}),
+        next=c.execute(CARD + "WHERE status = 'to-read' AND w.position IS NOT NULL" + f + f" ORDER BY {order} LIMIT {1000 if edit else 100}", a).fetchall(), edit=edit, here_url="/?" + urlencode({k: x for k, x in dict(topic=topic, kind=kind, edit=1).items() if x}), list_url="/?" + urlencode({k: x for k, x in dict(topic=topic, kind=kind).items() if x}),
         done=c.execute(CARD + "WHERE status = 'read'" + f + " ORDER BY finished DESC NULLS LAST LIMIT 10", a).fetchall())
 
 @page
 def inbox(req, c, form):
-    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; st = "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0)); sort = g.get("sort") if g.get("sort") in SORTS else None
+    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; tbr = req.url.path == "/to-read"; st = "to-read" if tbr else "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0)); sort = g.get("sort") if g.get("sort") in SORTS else None
     H = "regexp_replace(substring(w.url from '://([^/:]+)'), '^www\\.', '')"
-    wh = f"WHERE w.status = %(st)s AND (%(host)s::text IS NULL OR {H} = %(host)s) AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER}))"
+    wh = f"WHERE w.status = %(st)s AND (w.status <> 'to-read' OR w.position IS NULL) AND (%(host)s::text IS NULL OR {H} = %(host)s) AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER}))"
     a = dict(st=st, host=host, topic=topic, off=n * PAGE)
-    items = c.execute(CARD + wh + f" ORDER BY {SORTS[sort][1] if sort else 'w.processed_at IS NULL, w.id'} LIMIT {PAGE} OFFSET %(off)s", a).fetchall(); total = c.execute("SELECT count(*) n FROM works w " + wh, a).fetchone()["n"]
-    link = lambda **k: "/inbox?" + urlencode({x: y for x, y in (dict(topic=topic, site=host, show=st if st != "inbox" else None, sort=sort, page=n or None) | k).items() if y})
+    items = c.execute(CARD + wh + f" ORDER BY {SORTS[sort][1] if sort else 'w.decided_at DESC NULLS LAST, w.id DESC' if tbr else 'w.processed_at IS NULL, w.id'} LIMIT {PAGE} OFFSET %(off)s", a).fetchall(); total = c.execute("SELECT count(*) n FROM works w " + wh, a).fetchone()["n"]
+    link = lambda **k: req.url.path + "?" + urlencode({x: y for x, y in (dict(topic=topic, site=host, show=st if st == "set-aside" else None, sort=sort, page=n or None) | k).items() if y})
     return "inbox.html", dict(items=items, total=total, st=st, sort=sort, topic=topic, site=host, topics=all_topics(c), prev=link(page=n - 1) if n else None, next=link(page=n + 1) if (n + 1) * PAGE < total else None, url=link(),
-        sites=c.execute(f"SELECT {H} site, count(*) n FROM works w WHERE status = %s GROUP BY 1 ORDER BY 2 DESC, 1", (st,)).fetchall())
+        sites=c.execute(f"SELECT {H} site, count(*) n FROM works w WHERE status = %s AND (status <> 'to-read' OR position IS NULL) GROUP BY 1 ORDER BY 2 DESC, 1", (st,)).fetchall())
 
 @page
 def triage(req, c, form):
     ids = [int(x) for x in form.getlist("id")]; act = str(form.get("act"))
-    to = {"keep": "to-read", "soon": "to-read", "drop": "dropped", "inbox": "inbox"}[act]
+    to = {"keep": "to-read", "next": "to-read", "read": "read", "drop": "dropped", "inbox": "inbox"}[act]
     for i in ids:
         W.set_status(c, i, to)
-    if act == "soon" and ids: W.place(c, ids)
+    if act == "next" and ids: W.place(c, ids, end=True)
     return back(form, "/inbox")
 
 @page
 def queue(req, c, form):
     i = int(form["id"]); act = form.get("act"); num = lambda k: int(form[k]) if form.get(k) else None
-    if act == "add": W.set_status(c, i, "to-read")
-    elif act == "remove": W.set_status(c, i, "inbox")
+    if act == "add":
+        if one(c, i)["status"] != "to-read": W.set_status(c, i, "to-read")
+        W.place(c, [i], end=True)
+    elif act == "remove": c.execute("UPDATE works SET position = NULL WHERE id = %s", (i,))
     elif act == "top" or num("before") or num("after"): W.place(c, [i], num("before"), num("after"))
     else: raise ValueError("nothing to do")
     return back(form)
@@ -137,6 +139,7 @@ def add(req, c, form):
     if not q.startswith(("http://", "https://")): raise ValueError("paste a full web address, starting with http")
     i, new = W.add(c, q, status="to-read")
     if not new and one(c, i)["status"] in ("inbox", "dropped", "set-aside"): W.set_status(c, i, "to-read")
+    if form.get("next") and one(c, i)["status"] == "to-read": W.place(c, [i], end=True)
     return back(form, f"/item/{i}")
 
 @page
@@ -200,10 +203,10 @@ async def ask_page(req):
     from .ask import ask
     q = req.query_params.get("q", "").strip(); topic = req.query_params.get("topic") or None; mine = bool(req.query_params.get("mine")); answer, src, problem = "", [], None
     def go():
-        with tx() as c: n = c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, 0 waiting FROM works").fetchone(); tops = all_topics(c)
+        with tx() as c: n = c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status = 'to-read' AND position IS NULL) tbr, 0 waiting FROM works").fetchone(); tops = all_topics(c)
         return n, tops, ask(tx, q, topic, mine) if q else ("", [])
     try: n, tops, (answer, src) = await run_in_threadpool(go)
-    except httpx.HTTPError: n, tops, problem = dict(n=0), [], "The local model isn't responding. Check that Ollama is running, then try again."
+    except httpx.HTTPError: n, tops, problem = dict(n=0, tbr=0), [], "The local model isn't responding. Check that Ollama is running, then try again."
     return tpl.TemplateResponse(req, "ask.html", dict(q=q, topic=topic, mine=mine, topics=tops, answer=answer, sources=src, problem=problem, counts=n, here="/ask"))
 
 @contextlib.asynccontextmanager
@@ -213,6 +216,6 @@ async def life(app):
     service.stop.set()
 
 R = Route
-app = Starlette(lifespan=life, middleware=[Middleware(SameSite)], routes=[R("/", home), R("/inbox", inbox), R("/triage", triage, methods=["POST"]), R("/item/{id:int}", work), R("/item/{id:int}", work_save, methods=["POST"]),
+app = Starlette(lifespan=life, middleware=[Middleware(SameSite)], routes=[R("/", home), R("/inbox", inbox), R("/to-read", inbox), R("/triage", triage, methods=["POST"]), R("/item/{id:int}", work), R("/item/{id:int}", work_save, methods=["POST"]),
     R("/add", add, methods=["POST"]), R("/queue", queue, methods=["POST"]), R("/favicon.svg", icon), R("/apple-touch-icon.png", icon), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
     R("/authors", author_list), R("/author/{id:int}", author, methods=["GET", "POST"]), R("/search", search), R("/ask", ask_page)])
