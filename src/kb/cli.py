@@ -55,6 +55,12 @@ def set_cmd(a):
         works.edit(c, w["id"], new)
     a.item = [str(w["id"])]; show_cmd(a)
 
+def todo_cmd(a):
+    from . import actions as A
+    with tx() as c:
+        if a.what: A.add(c, " ".join(a.what), a.type, a.due, pick(c, a.item)["id"] if a.item else None)
+        for r in A.listed(c): print(f"{str(r['due'] or ''):<11} {r['kind']:<6} {r['what']}{' (doing)' if r['status'] == 'doing' else ''}")
+
 def delete_cmd(a):
     with tx() as c:
         w = pick(c, " ".join(a.item))
@@ -95,6 +101,7 @@ def main():
     cmd("note", note_cmd, "create or find the note for an item").add_argument("item", nargs="+")
     cmd("show", show_cmd, "show an item's details").add_argument("item", nargs="+")
     s = cmd("set", set_cmd, "change an item's details"); s.add_argument("item", help="number, or part of the title in quotes"); s.add_argument("changes", nargs="+", metavar="field=value", help="fields: " + ", ".join(works.EDITABLE) + ". Use += to add to a list. Separate authors with ;")
+    s = cmd("todo", todo_cmd, "list things to do, or add one"); s.add_argument("what", nargs="*"); s.add_argument("--type", default="other", help="apply, build or other"); s.add_argument("--due", default="", help="such as 2026-12-31"); s.add_argument("--item", help="the saved item it came from")
     s = cmd("delete", delete_cmd, "delete an item for good"); s.add_argument("item", nargs="+"); s.add_argument("--yes", action="store_true")
     s = cmd("search", search_cmd, "search everything"); s.add_argument("query", nargs="+"); s.add_argument("--mine", action="store_true", help="only your own writing"); s.add_argument("--limit", type=int, default=10)
     for x in ("topic", "status", "kind"): s.add_argument("--" + x)

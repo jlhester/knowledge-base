@@ -7,7 +7,7 @@ from . import authors, config, fetch, llm, sync, topics, vault as v
 
 log = logging.getLogger("kb.works")
 KINDS = ("article", "paper", "video", "book")
-STATUSES = ("inbox", "to-read", "reading", "read", "dropped", "set-aside")
+STATUSES = ("inbox", "to-read", "reading", "read", "saved", "dropped", "set-aside")
 NOT_ARTICLES = [(r"(^|\.)(mail|calendar|meet|photos|accounts?)\.google\.com$|(^|\.)proton\.(me|com)$", "mail, calendar or photos"),
     (r"^docs\.google\.com$|airtable\.com$|^forms\.", "private document or form"), (r"^(www\.)?google\.com$", "search"),
     (r"doordash\.com$|amazon\.com$", "shopping or events"), (r"seriouseats|^cooking\.", "recipe"),
@@ -111,7 +111,7 @@ def next_for_topics(c):
     return r and r["id"]
 
 def next_unprocessed(c):
-    r = c.execute("SELECT id FROM works WHERE processed_at IS NULL AND url IS NOT NULL AND kind <> 'book' AND status IN ('inbox','to-read','reading','read') ORDER BY status = 'inbox', id LIMIT 1").fetchone()
+    r = c.execute("SELECT id FROM works WHERE processed_at IS NULL AND url IS NOT NULL AND kind <> 'book' AND status IN ('inbox','to-read','reading','read','saved') ORDER BY status = 'inbox', id LIMIT 1").fetchone()
     return r and r["id"]
 
 def place(c, ids, before=None, after=None, end=False):
@@ -131,9 +131,9 @@ def set_status(c, wid, status):
         started = CASE WHEN %(s)s IN ('reading','read') THEN coalesce(started, current_date) ELSE started END,
         finished = CASE WHEN %(s)s = 'read' THEN coalesce(finished, current_date) WHEN %(s)s = 'reading' THEN NULL ELSE finished END WHERE id = %(i)s""", dict(s=status, i=wid))
     if status != "to-read": c.execute("UPDATE works SET position = NULL WHERE id = %s", (wid,))
-    if status in ("to-read", "reading", "read") and old in ("inbox", "set-aside"):
+    if status in ("to-read", "reading", "read", "saved") and old in ("inbox", "set-aside"):
         c.execute("UPDATE work_topics SET state = 'accepted' WHERE work_id = %s", (wid,))
-    if status in ("to-read", "reading", "read", "inbox") and old == "set-aside": c.execute("UPDATE works SET problem = NULL WHERE id = %s", (wid,))
+    if status in ("to-read", "reading", "read", "saved", "inbox") and old == "set-aside": c.execute("UPDATE works SET problem = NULL WHERE id = %s", (wid,))
     sync.index_work(c, wid)
 
 EDITABLE = ("title", "subtitle", "url", "kind", "status", "rating", "publisher", "isbn", "minutes", "published", "added", "started", "finished", "authors", "topics", "summary", "search_terms")

@@ -10,7 +10,7 @@ from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 from markupsafe import Markup, escape
-from . import authors, config, service, sync, topics as T, works as W
+from . import actions as A, authors, config, service, sync, topics as T, works as W
 from .db import tx
 from .search import search as run_search
 
@@ -29,7 +29,7 @@ def tree(topics):
         if rest: subs.append((p, rest.replace("/", " › ")))
     return list(out.items())
 tpl.env.filters["tree"] = tree; tpl.env.filters["zip"] = zip
-tpl.env.globals["kinds"] = W.KINDS
+tpl.env.globals["kinds"] = W.KINDS; tpl.env.globals["action_kinds"] = A.KINDS; tpl.env.globals["action_states"] = A.STATUSES
 tpl.env.globals["sorts"] = {k: n for k, (n, _) in SORTS.items()}
 tpl.env.filters["q"] = lambda s: quote(s, safe="/")
 def cite(text):
@@ -63,7 +63,7 @@ def page(fn):
         if isinstance(r, tuple):
             name, ctx = r
             def inbox():
-                with tx() as c: return c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status = 'to-read' AND position IS NULL) tbr, count(*) FILTER (WHERE status IN ('inbox','to-read','reading') AND processed_at IS NULL AND kind <> 'book') waiting FROM works").fetchone()
+                with tx() as c: return c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status = 'to-read' AND position IS NULL) tbr, (SELECT count(*) FROM actions WHERE status IN ('todo','doing')) acts, count(*) FILTER (WHERE status IN ('inbox','to-read','reading') AND processed_at IS NULL AND kind <> 'book') waiting FROM works").fetchone()
             return tpl.TemplateResponse(req, name, ctx | {"counts": await run_in_threadpool(inbox), "here": req.url.path})
         return r
     return run
@@ -79,7 +79,7 @@ def home(req, c, form):
     topic = req.query_params.get("topic") or None; kind = req.query_params.get("kind") or None
     f = f" AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER})) AND (%(kind)s::text IS NULL OR w.kind = %(kind)s)"
     a = dict(topic=topic, kind=kind); sort = req.query_params.get("sort"); order = SORTS.get(sort, ("", "w.position"))[1]; edit = bool(req.query_params.get("edit")) and sort not in SORTS
-    return "home.html", dict(reading=c.execute(CARD + "WHERE status = 'reading'" + f + " ORDER BY started DESC NULLS LAST", a).fetchall(), topics=all_topics(c), topic=topic, kind=kind, sort=sort,
+    return "home.html", dict(due=A.listed(c, within=14), reading=c.execute(CARD + "WHERE status = 'reading'" + f + " ORDER BY started DESC NULLS LAST", a).fetchall(), topics=all_topics(c), topic=topic, kind=kind, sort=sort,
         next=c.execute(CARD + "WHERE status = 'to-read' AND w.position IS NOT NULL" + f + f" ORDER BY {order} LIMIT {1000 if edit else 100}", a).fetchall(), edit=edit, here_url="/?" + urlencode({k: x for k, x in dict(topic=topic, kind=kind, edit=1).items() if x}), list_url="/?" + urlencode({k: x for k, x in dict(topic=topic, kind=kind).items() if x}),
         done=c.execute(CARD + "WHERE status = 'read'" + f + " ORDER BY finished DESC NULLS LAST LIMIT 10", a).fetchall())
 
@@ -122,7 +122,7 @@ def one(c, i):
 @page
 def work(req, c, form):
     w = one(c, req.path_params["id"])
-    return "work.html", dict(w=w, note=W.note_for(c, w["id"]), obsidian=W.obsidian(c, w), topics=T.ordered(c), statuses=W.STATUSES, chosen={t["path"] for t in w["topics"] or []},
+    return "work.html", dict(w=w, actions=A.listed(c, work_id=w["id"]), note=W.note_for(c, w["id"]), obsidian=W.obsidian(c, w), topics=T.ordered(c), statuses=W.STATUSES, chosen={t["path"] for t in w["topics"] or []},
         mentions=c.execute("SELECT m.*, n.title, n.id nid FROM mentions m JOIN notes n ON n.id = note_id WHERE m.work_id = %s ORDER BY n.title, m.position", (w["id"],)).fetchall())
 
 def picked(c, form):
@@ -171,7 +171,11 @@ def topic_list(req, c, form):
 
 @page
 def tag(req, c, form):
-    """Add a topic to items or a note, creating it if it's new."""
+    """Add a topic to items or a note, creating it if it's new. The same menu can add actions."""
+    if str(form.get("picktopic")).startswith("action:"):
+        ids = [int(x) for x in form.getlist("id")]
+        if not ids: raise ValueError("select at least one item first")
+        A.add_for_items(c, ids, form["picktopic"].partition(":")[2]); return back(form)
     p = T.tidy(str(form.get("newtopic") or form.get("picktopic") or "")); ids = [int(x) for x in form.getlist("id")]
     if not p: raise ValueError("type a topic name first")
     if not ids and not form.get("note"): raise ValueError("select at least one item first")
@@ -179,6 +183,20 @@ def tag(req, c, form):
     for i in ids: one(c, i); T.assign(c, "work", i, [p]); sync.index_work(c, i)
     if form.get("note"): T.assign(c, "note", int(form["note"]), [p])
     return back(form)
+
+@page
+def action_list(req, c, form):
+    if form is not None: A.add(c, form.get("what", ""), form.get("kind", ""), form.get("due", ""), int(form["work"]) if form.get("work") else None); return back(form, "/actions")
+    g = req.query_params; kind = g.get("kind") if g.get("kind") in A.KINDS else None; closed = g.get("show") == "closed"
+    return "actions.html", dict(rows=A.listed(c, kind, closed), kind=kind, closed=closed, url="/actions?" + urlencode({k: x for k, x in dict(kind=kind, show="closed" if closed else None).items() if x}))
+
+@page
+def action_save(req, c, form):
+    i = req.path_params["id"]; act = form.get("act")
+    if act == "delete": A.delete(c, i)
+    elif act == "save": A.edit(c, i, form.get("what", ""), form.get("kind", ""), form.get("due", "")); A.set_status(c, i, str(form.get("status")))
+    else: A.set_status(c, i, str(act))
+    return back(form, "/actions")
 
 @page
 def topic_edit(req, c, form):
@@ -229,10 +247,10 @@ async def ask_page(req):
     from .ask import ask
     q = req.query_params.get("q", "").strip(); topic = req.query_params.get("topic") or None; mine = bool(req.query_params.get("mine")); answer, src, problem = "", [], None
     def go():
-        with tx() as c: n = c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status = 'to-read' AND position IS NULL) tbr, 0 waiting FROM works").fetchone(); tops = all_topics(c)
+        with tx() as c: n = c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status = 'to-read' AND position IS NULL) tbr, (SELECT count(*) FROM actions WHERE status IN ('todo','doing')) acts, 0 waiting FROM works").fetchone(); tops = all_topics(c)
         return n, tops, ask(tx, q, topic, mine) if q else ("", [])
     try: n, tops, (answer, src) = await run_in_threadpool(go)
-    except httpx.HTTPError: n, tops, problem = dict(n=0, tbr=0), [], "The local model isn't responding. Check that Ollama is running, then try again."
+    except httpx.HTTPError: n, tops, problem = dict(n=0, tbr=0, acts=0), [], "The local model isn't responding. Check that Ollama is running, then try again."
     return tpl.TemplateResponse(req, "ask.html", dict(q=q, topic=topic, mine=mine, topics=tops, answer=answer, sources=src, problem=problem, counts=n, here="/ask"))
 
 @contextlib.asynccontextmanager
@@ -243,5 +261,5 @@ async def life(app):
 
 R = Route
 app = Starlette(lifespan=life, middleware=[Middleware(SameSite)], routes=[R("/", home), R("/inbox", inbox), R("/to-read", inbox), R("/finished", inbox), R("/triage", triage, methods=["POST"]), R("/item/{id:int}", work), R("/item/{id:int}", work_save, methods=["POST"]),
-    R("/item/{id:int}/delete", work_delete, methods=["POST"]), R("/add", add, methods=["POST"]), R("/queue", queue, methods=["POST"]), R("/tag", tag, methods=["POST"]), R("/favicon.svg", icon), R("/apple-touch-icon.png", icon), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
+    R("/item/{id:int}/delete", work_delete, methods=["POST"]), R("/add", add, methods=["POST"]), R("/queue", queue, methods=["POST"]), R("/tag", tag, methods=["POST"]), R("/actions", action_list, methods=["GET", "POST"]), R("/action/{id:int}", action_save, methods=["POST"]), R("/favicon.svg", icon), R("/apple-touch-icon.png", icon), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
     R("/authors", author_list), R("/author/{id:int}", author, methods=["GET", "POST"]), R("/search", search), R("/ask", ask_page)])

@@ -13,7 +13,7 @@ def vault(tmp_path, monkeypatch, testdb):
     monkeypatch.setattr(v, "VAULT", tmp_path)
     for d in ("library/articles", "library/books", "library/ideas", "library/blogs", "Private"): (tmp_path / d).mkdir(parents=True)
     with db.tx() as c:
-        for t in ("works", "notes", "creators", "topics"): c.execute(f"TRUNCATE {t} CASCADE")
+        for t in ("actions", "works", "notes", "creators", "topics"): c.execute(f"TRUNCATE {t} CASCADE")
         for p, d in (("ai", ""), ("ai/evals", "tests"), ("ai/control", ""), ("safety", ""), ("safety/evals", ""), ("search", "")): T.ensure(c, p, d)
     return tmp_path
 
@@ -306,3 +306,33 @@ def test_filter_by_title(vault, monkeypatch):
     assert hits("") == hits(" ") and len(hits("")) == 3 and len(hits("MODELS")) == 2 and hits("models laws") == ["Scaling Laws for Models"]
     assert hits("%") == hits("_") == ["100% safe_AI"] and hits("zebra") == [] and "No titles match" in t.get("/inbox?q=zebra").text
     assert 'name="back" value="/inbox?q=ai+models"' in t.get("/inbox?q=ai+models").text
+
+def test_actions(vault, monkeypatch, capsys):
+    import sys
+    from datetime import date, timedelta
+    from starlette.testclient import TestClient
+    from kb import actions as X, cli, web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    post = lambda u, **k: t.post(u, data=k, headers={"origin": "http://localhost"}, follow_redirects=False).status_code
+    def status(i):
+        with db.tx() as c: return c.execute("SELECT status FROM works WHERE id = %s", (i,)).fetchone()["status"]
+    def acts(**k):
+        with db.tx() as c: return [r["what"] for r in X.listed(c, **k)]
+    with db.tx() as c: a, b, r = (W.add(c, f"https://a.org/{x}", x, s)[0] for x, s in (("Fellow", "inbox"), ("Sprint", "inbox"), ("Paper", "to-read"))); T.assign(c, "work", a, ["search"], "suggested")
+    assert post("/tag", id=[a, r], picktopic="action:apply", back="/inbox") == 303 and (status(a), status(b), status(r)) == ("saved", "inbox", "to-read") and acts() == ["Fellow", "Paper"]
+    assert post("/tag", id=[a], picktopic="action:apply") == 303 and len(acts()) == 2 and post("/tag", id=[a], picktopic="action:nap") == 400 and post("/tag", picktopic="action:build") == 400
+    h = t.get("/inbox").text; assert ">Fellow</a>" not in h and ">Sprint</a>" in h and "Actions (2)" in h and ">Fellow</a>" in t.get("/topic/search").text
+    soon, late, far = (str(date.today() + timedelta(days=d)) for d in (3, -2, 40))
+    assert post("/actions", what=" Build  it ", kind="build", due=soon, work=b) == 303 and post("/actions", what="Old", kind="other", due=late) == 303 and post("/actions", what="Far", kind="other", due=far) == 303
+    assert acts() == ["Old", "Build it", "Far", "Fellow", "Paper"] and acts(kind="build") == ["Build it"] and acts(within=14) == ["Old", "Build it"]
+    for bad in (dict(what=" ", kind="build"), dict(what="x", kind="nap"), dict(what="x", kind="build", due="soon"), dict(what="x", kind="build", work=99999)): assert post("/actions", **bad) == 400, bad
+    h = t.get("/").text; assert "Due soon" in h and "Overdue" in h and "<b>Far</b>" not in h
+    with db.tx() as c: one = {r["what"]: r["id"] for r in c.execute("SELECT id, what FROM actions")}
+    assert post(f"/action/{one['Old']}", act="done") == 303 and "Old" not in acts() and acts(closed=True) == ["Old"] and "<b>Old</b>" in t.get("/actions?show=closed").text
+    assert post(f"/action/{one['Old']}", act="todo") == 303 and "Old" in acts() and post(f"/action/{one['Old']}", act="nap") == 400 and post("/action/99999", act="done") == 400
+    assert post(f"/action/{one['Far']}", act="save", what="Near", kind="apply", due="", status="doing") == 303 and "Near" in acts(kind="apply")
+    assert "<b>Build it</b>" in t.get(f"/item/{b}").text and post(f"/action/{one['Build it']}", act="delete") == 303 and status(b) == "inbox"
+    assert post(f"/action/{one['Paper']}", act="delete") == 303 and status(r) == "to-read"
+    with db.tx() as c: W.delete(c, a)
+    assert "Fellow" in acts()
+    monkeypatch.setattr(sys, "argv", ["kb", "todo", "Call", "Sam", "--due", soon]); monkeypatch.setattr(db, "close", lambda: None); cli.main(); assert f"{soon}  other  Call Sam" in capsys.readouterr().out

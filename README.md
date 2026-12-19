@@ -30,6 +30,7 @@ Obsidian vault ──(one-way sync)──▶ Postgres + pgvector ◀── web p
 
 - **Reading:** see what you're reading, and keep a short Up next list in your own order.
 - **To be read:** everything you've kept. Pick from it to fill Up next.
+- **Actions:** things to do, such as applications and projects to build, with deadlines. They can come from a saved item.
 - **Finished:** everything you've read, with your ratings and notes.
 - **Triage:** keep or drop imported links in bulk. Keeping one accepts its suggested topics.
 - **Search:** by word and by meaning together, filtered by topic, status or kind, or limited to your own writing.
@@ -112,6 +113,7 @@ uv run kb note "part of a title"    # create or find the note for an item
 uv run kb show "part of a title"    # an item's details
 uv run kb set 142 rating=4 kind=paper topics+=ai-safety/evals
 uv run kb delete 142 --yes          # for good; dropping an item keeps a record
+uv run kb todo                      # or: kb todo "Apply to X" --type apply --due 2026-12-31
 uv run kb ask "what is ...?"        # answered from your library, with sources
 uv run kb search "reward hacking"   # add --mine for only your own writing
 uv run kb topics list               # also: add, define, rename, merge, remove, resuggest
@@ -143,6 +145,7 @@ claude mcp add --scope user knowledge-base -- "$PWD/.venv/bin/kb" mcp
 | `fetch.py` | Page, PDF and video fetching, and finding authors |
 | `llm.py` | Summaries, topic scoring and embeddings through Ollama |
 | `works.py` | Importing, processing, status changes and notes |
+| `actions.py` | Things to do |
 | `topics.py`, `authors.py` | Editing topics, and merging author names |
 | `search.py` | Full-text and [pgvector](https://github.com/pgvector/pgvector) results merged into one ranking |
 | `ask.py`, `mcp_server.py` | Answering questions, and access for other agents |

@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS works (
   kind text NOT NULL DEFAULT 'article' CHECK (kind IN ('article','paper','video','book')),
   title text NOT NULL, subtitle text, url text UNIQUE, isbn text UNIQUE, publisher text,
   published date, published_precision text CHECK (published_precision IN ('day','year')), minutes int,
-  status text NOT NULL DEFAULT 'inbox' CHECK (status IN ('inbox','to-read','reading','read','dropped','set-aside')),
+  status text NOT NULL DEFAULT 'inbox' CHECK (status IN ('inbox','to-read','reading','read','saved','dropped','set-aside')),
   priority int CHECK (priority BETWEEN 1 AND 3), rating int CHECK (rating BETWEEN 1 AND 5),
   added date NOT NULL DEFAULT current_date, started date, finished date, decided_at timestamptz,
   summary text, summary_source text, search_terms text[] NOT NULL DEFAULT '{}',
@@ -18,8 +18,17 @@ ALTER TABLE works ADD COLUMN IF NOT EXISTS edited text[] NOT NULL DEFAULT '{}';
 DO $$ BEGIN  -- databases made before papers had their own kind
   IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'works_kind_check')) NOT LIKE '%paper%' THEN
     ALTER TABLE works DROP CONSTRAINT works_kind_check, ADD CONSTRAINT works_kind_check CHECK (kind IN ('article','paper','video','book'));
+  END IF;  -- saved: kept for an action, not for reading
+  IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'works_status_check')) NOT LIKE '%saved%' THEN
+    ALTER TABLE works DROP CONSTRAINT works_status_check, ADD CONSTRAINT works_status_check CHECK (status IN ('inbox','to-read','reading','read','saved','dropped','set-aside'));
   END IF;
 END $$;
+CREATE TABLE IF NOT EXISTS actions (
+  id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, work_id int REFERENCES works ON DELETE SET NULL,
+  kind text NOT NULL DEFAULT 'other', what text NOT NULL, due date,
+  status text NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done','dropped')),
+  added date NOT NULL DEFAULT current_date, closed date);
+CREATE INDEX IF NOT EXISTS actions_work ON actions(work_id);
 -- Your files. A copy of the vault's library/ folder, apart from topics and status on ideas and drafts.
 CREATE TABLE IF NOT EXISTS notes (
   id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
