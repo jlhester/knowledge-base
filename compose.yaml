@@ -1,0 +1,15 @@
+name: knowledge-base
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: knowledge-base-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kb
+      POSTGRES_DB: kb
+      POSTGRES_PASSWORD: ${KB_DB_PASSWORD:?}
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U kb"], interval: 5s, retries: 10}
+volumes:
+  db:

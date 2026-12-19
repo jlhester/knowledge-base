@@ -1,0 +1,118 @@
+# Knowledge base
+
+A personal library for articles, videos and books built around [Obsidian](https://obsidian.md/help/). Notes on items are added in Obsidian. Other metadata is tracked in Postgres (up next, topics, authors, etc). 
+All AI work (eg article summaries) runs on a local model. Search uses the postgres db to search all the users' notes as well as item metadata.
+
+Note: the point of this knowledge base isn't to summarize articles, it's to create a sane way to organize TBR items so a user can add their own notes and impressions. The AI article summaries are 
+just to allow a user to search for a particular article or decide what to read next.
+
+## Architecture
+
+Each fact has one owner.
+
+| Where | What it owns |
+| --- | --- |
+| Obsidian vault | Everything manually written: notes on articles and books, ideas, drafts |
+| Postgres | Item metadata: status, topics, authors, ratings, dates, summaries, search terms |
+
+```
+Obsidian vault ──(one-way sync)──▶ Postgres + pgvector ◀── web page and `kb` command
+                                        ▲
+   bookmarks and links ──▶ fetch ──▶ local model (Ollama)
+```
+
+- **The sync never edits the vault.** It reads only the folders you list, and skips the rest of the vault.
+- **Notes connect by number.** A note has a `kb: 142` [property](https://obsidian.md/help/properties), so you can rename it or move it between indexed folders.
+- **Article text is not saved.** Pages are fetched without logins, summarized, then discarded.
+- **Links in your notes count.** Paste an article link into a class note and that passage shows up on the article's page.
+
+## What you can do
+
+- **Reading:** see what you're reading and what's next.
+- **Triage:** keep or drop imported links in bulk. Keeping one accepts its suggested topics.
+- **Search:** by word and by meaning together, filtered by topic, status or kind, or limited to your own writing.
+- **Topics:** nested, such as `ai-safety/evals`. Rename, merge or remove them in one place.
+- **Authors:** everything by one person on one page, with other spellings and usernames merged.
+
+**Start notes** on an item opens Obsidian on the device you're using through an [Obsidian link](https://obsidian.md/help/uri). To write from a phone or second computer, use [Obsidian Sync](https://obsidian.md/help/sync) or something similar, and keep Obsidian running on the machine that hosts this project.
+
+## Setup
+
+You need Linux or macOS, Docker, [uv](https://docs.astral.sh/uv/), Python 3.12 or later, and [Ollama](https://docs.ollama.com/).
+
+```sh
+cp .env.example .env                # set a database password
+cp kb.example.toml kb.toml          # set your vault and the folders to index
+docker compose up -d --wait
+ollama pull qwen3:8b
+ollama pull qwen3-embedding:0.6b
+uv sync
+uv run kb serve                     # http://127.0.0.1:8110
+```
+
+Add your own topics before importing links, because the model only suggests from your list:
+
+```sh
+uv run kb topics add ai-safety/evals "measuring model capabilities and dangerous behavior"
+```
+
+To keep it running on Linux, copy `deploy/kb.service` to `~/.config/systemd/user/`, then run `systemctl --user enable --now kb`.
+
+> **The web page has no login.** Bind it to `127.0.0.1` or a private network such as a [tailnet](https://tailscale.com/docs), never a public address. It refuses unknown hostnames and changes sent from other websites.
+
+### Importing open tabs from Chrome
+
+Bookmark all tabs into a folder named `KB import`, wait a few seconds, then pull out just that folder. This is the macOS path. If you're signed in to Chrome, the file may be `AccountBookmarks` instead of `Bookmarks`.
+
+```sh
+mkdir -p import
+jq -c '.. | objects | select(.type=="folder" and .name=="KB import")' \
+  ~/Library/Application\ Support/Google/Chrome/Default/Bookmarks > import/kb-import.json
+uv run kb import import/kb-import.json
+```
+
+Mail, shopping, job postings and home pages are set aside for you to check. The running service summarizes the rest one at a time.
+
+## Commands
+
+```sh
+uv run kb add <url>                 # add to your reading list
+uv run kb note "part of a title"    # create or find the note for an item
+uv run kb search "reward hacking"   # add --mine for only your own writing
+uv run kb topics list               # also: add, define, rename, merge, remove
+uv run kb alias "Full Name" username
+uv run kb sync                      # runs by itself while the service is up
+uv run kb backup                    # also runs daily
+```
+
+## Code
+
+| File | Purpose |
+| --- | --- |
+| `schema.sql` | Tables. `works` are things others made, `notes` are your files |
+| `sync.py` | One-way copy of the vault, including passages and links |
+| `fetch.py` | Page, PDF and video fetching, and finding authors |
+| `llm.py` | Summaries, topic scoring and embeddings through Ollama |
+| `works.py` | Importing, processing, status changes and notes |
+| `topics.py`, `authors.py` | Editing topics, and merging author names |
+| `search.py` | Full-text and [pgvector](https://github.com/pgvector/pgvector) results merged into one ranking |
+| `service.py` | Vault watcher, summary queue and daily backup |
+| `web.py`, `templates/` | The web page |
+
+All of these are in `src/kb/`. Run the tests with `uv run pytest`. They use a separate, temporary database in the same Postgres container.
+
+## Backups
+
+Postgres holds data that exists nowhere else, so the service writes a daily dump and a plain JSON copy to `backups/db/` and keeps 14 days. Copy that folder to another disk. To restore:
+
+```sh
+docker exec -i knowledge-base-db pg_restore -U kb -d kb --clean --if-exists < backups/db/YYYY-MM-DD.dump
+```
+
+## What is kept out of git
+
+`kb.toml`, `.env`, `import/` and `backups/`. Between them they hold your paths, password, bookmarks and reading history.
+
+## License
+
+[MIT](LICENSE)

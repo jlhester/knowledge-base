@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block title %}{{t.path}}{% endblock %}{% block main %}<h1>{{t.path}}</h1><p class="mut">{{t.definition}}</p>
+{% for s in fam %}<a class="chip" href="/topic/{{s.path|q}}">{{s.path}}</a>{% endfor %}
+{% if waiting %}<p><a href="/inbox?topic={{t.path|urlencode}}">{{waiting}} more in triage</a></p>{% endif %}
+{% for name, ks in (('Articles and videos',('article','video')),('Books',('book',))) %}{% set ws = works|selectattr('kind','in',ks)|list %}{% if ws %}<h2>{{name}}</h2>{% for w in ws %}{{item(w, True)}}{% endfor %}{% endif %}{% endfor %}
+{% for name, ks in (('Projects',('project',)),('Blog ideas and drafts',('idea','blog')),('Other notes',('class','note','article','book'))) %}{% set ns = notes|selectattr('kind','in',ks)|list %}{% if ns %}<h2>{{name}}</h2>{% for n in ns %}<div class="item"><a class="t" href="/note/{{n.id}}">{{n.title}}</a></div>{% endfor %}{% endif %}{% endfor %}
+{% if not works and not notes %}<p>Nothing has this topic yet.</p>{% endif %}
+<details><summary>Edit this topic</summary>
+<form method="post" action="/topics" class="row"><input type="hidden" name="act" value="define"><input type="hidden" name="topic" value="{{t.path}}"><input type="hidden" name="back" value="/topic/{{t.path|q}}"><input class="grow" name="definition" value="{{t.definition}}" aria-label="Definition"><button>Save definition</button></form><br>
+<form method="post" action="/topics" class="row"><input type="hidden" name="act" value="rename"><input type="hidden" name="topic" value="{{t.path}}"><input class="grow" name="new" value="{{t.path}}" aria-label="New name"><button>Rename</button></form><br>
+<form method="post" action="/topics" class="row"><input type="hidden" name="act" value="merge"><input type="hidden" name="topic" value="{{t.path}}"><select class="grow" name="new" aria-label="Merge into">{% for o in others %}<option>{{o}}</option>{% endfor %}</select><button>Merge into this</button></form><br>
+<form method="post" action="/topics" class="row" onsubmit="return confirm('Remove this topic from everything? Your items and notes are kept.')"><input type="hidden" name="act" value="remove"><input type="hidden" name="topic" value="{{t.path}}">{% if fam %}<label><input type="checkbox" name="with_subtopics" value="1"> and its subtopics</label>{% endif %}<button>Remove topic</button></form></details>{% endblock %}

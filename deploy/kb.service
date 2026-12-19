@@ -1,0 +1,12 @@
+# systemd user service. Change WorkingDirectory if the project lives elsewhere.
+[Unit]
+Description=Knowledge base web page and vault sync
+
+[Service]
+WorkingDirectory=%h/projects/knowledge-base
+ExecStart=%h/projects/knowledge-base/.venv/bin/kb serve
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

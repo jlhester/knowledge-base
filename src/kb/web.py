@@ -1,0 +1,179 @@
+import contextlib, os
+from pathlib import Path
+from urllib.parse import quote, urlencode, urlsplit
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
+from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.routing import Route
+from starlette.templating import Jinja2Templates
+from . import authors, config, service, sync, topics as T, works as W
+from .db import tx
+from .search import search as run_search
+
+tpl = Jinja2Templates(Path(__file__).parent / "templates")
+tpl.env.filters["host"] = lambda u: (urlsplit(u or "").hostname or "").removeprefix("www.")
+tpl.env.filters["safe_url"] = lambda u: u if (u or "").startswith(("http://", "https://")) else "#"
+tpl.env.filters["q"] = lambda s: quote(s, safe="/")
+PAGE = 40
+CARD = """SELECT w.*, (SELECT json_agg(json_build_object('id', cr.id, 'name', cr.name) ORDER BY position) FROM work_creators JOIN creators cr ON cr.id = creator_id WHERE work_id = w.id) creators,
+  (SELECT json_agg(json_build_object('path', t.path, 'state', state) ORDER BY t.path) FROM work_topics JOIN topics t ON t.id = topic_id WHERE work_id = w.id) topics,
+  EXISTS (SELECT 1 FROM notes WHERE work_id = w.id AND deleted_at IS NULL) has_note FROM works w """
+UNDER = "(t.path = %(topic)s OR starts_with(t.path, %(topic)s || '/'))"
+
+class SameSite:
+    """No logins here, so refuse unexpected hostnames and changes sent by other websites."""
+    def __init__(self, app): self.app = app
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            h = {k.decode(): x.decode("latin-1") for k, x in scope["headers"]}; host = h.get("host", ""); name = host.rsplit(":", 1)[0]
+            ok = name in config.ALLOWED_HOSTS
+            if ok and scope["method"] not in ("GET", "HEAD"): ok = urlsplit(h.get("origin", "")).netloc == host
+            if not ok: return await PlainTextResponse("refused", 403)(scope, receive, send)
+        await self.app(scope, receive, send)
+
+def page(fn):
+    async def run(req):
+        form = await req.form() if req.method == "POST" else None
+        def go():
+            with tx() as c: return fn(req, c, form)
+        try: r = await run_in_threadpool(go)
+        except (T.TopicError, ValueError) as e: return PlainTextResponse(str(e), 400)
+        if isinstance(r, tuple):
+            name, ctx = r
+            def inbox():
+                with tx() as c: return c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status IN ('inbox','to-read','reading') AND processed_at IS NULL AND kind <> 'book') waiting FROM works").fetchone()
+            return tpl.TemplateResponse(req, name, ctx | {"counts": await run_in_threadpool(inbox), "here": req.url.path})
+        return r
+    return run
+
+def back(form, default="/"):
+    b = str(form.get("back") or default); return RedirectResponse(b if b.startswith("/") and not b.startswith(("//", "/\\")) else default, 303)
+def all_topics(c): return [t["path"] for t in T.ordered(c)]
+
+@page
+def home(req, c, form):
+    topic = req.query_params.get("topic") or None; kind = req.query_params.get("kind") or None
+    f = f" AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER})) AND (%(kind)s::text IS NULL OR w.kind = %(kind)s)"
+    a = dict(topic=topic, kind=kind)
+    return "home.html", dict(reading=c.execute(CARD + "WHERE status = 'reading'" + f + " ORDER BY started DESC NULLS LAST", a).fetchall(), topics=all_topics(c), topic=topic, kind=kind,
+        next=c.execute(CARD + "WHERE status = 'to-read'" + f + " ORDER BY priority NULLS LAST, decided_at DESC NULLS LAST, id LIMIT 100", a).fetchall(),
+        done=c.execute(CARD + "WHERE status = 'read'" + f + " ORDER BY finished DESC NULLS LAST LIMIT 10", a).fetchall())
+
+@page
+def inbox(req, c, form):
+    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; st = "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0))
+    H = "regexp_replace(substring(w.url from '://([^/:]+)'), '^www\\.', '')"
+    wh = f"WHERE w.status = %(st)s AND (%(host)s::text IS NULL OR {H} = %(host)s) AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER}))"
+    a = dict(st=st, host=host, topic=topic, off=n * PAGE)
+    items = c.execute(CARD + wh + f" ORDER BY w.processed_at IS NULL, w.id LIMIT {PAGE} OFFSET %(off)s", a).fetchall(); total = c.execute("SELECT count(*) n FROM works w " + wh, a).fetchone()["n"]
+    link = lambda **k: "/inbox?" + urlencode({x: y for x, y in (dict(topic=topic, site=host, show=st if st != "inbox" else None, page=n or None) | k).items() if y})
+    return "inbox.html", dict(items=items, total=total, st=st, topic=topic, site=host, topics=all_topics(c), prev=link(page=n - 1) if n else None, next=link(page=n + 1) if (n + 1) * PAGE < total else None, url=link(),
+        sites=c.execute(f"SELECT {H} site, count(*) n FROM works w WHERE status = %s GROUP BY 1 ORDER BY 2 DESC, 1", (st,)).fetchall())
+
+@page
+def triage(req, c, form):
+    ids = [int(x) for x in form.getlist("id")]; act = str(form.get("act"))
+    to = {"keep": "to-read", "soon": "to-read", "drop": "dropped", "inbox": "inbox"}[act]
+    for i in ids:
+        W.set_status(c, i, to)
+        if act == "soon": c.execute("UPDATE works SET priority = 1 WHERE id = %s", (i,))
+    return back(form, "/inbox")
+
+def one(c, i):
+    w = c.execute(CARD + "WHERE w.id = %s", (i,)).fetchone()
+    if not w: raise ValueError("no such item")
+    return w
+
+@page
+def work(req, c, form):
+    w = one(c, req.path_params["id"])
+    return "work.html", dict(w=w, note=W.note_for(c, w["id"]), obsidian=W.obsidian(c, w), topics=T.ordered(c), statuses=W.STATUSES, chosen={t["path"] for t in w["topics"] or []},
+        mentions=c.execute("SELECT m.*, n.title, n.id nid FROM mentions m JOIN notes n ON n.id = note_id WHERE m.work_id = %s ORDER BY n.title, m.position", (w["id"],)).fetchall())
+
+@page
+def work_save(req, c, form):
+    i = req.path_params["id"]; w = one(c, i); num = lambda k: int(form[k]) if form.get(k) else None
+    if "only_status" in form: W.set_status(c, i, str(form["only_status"])); return back(form, f"/item/{i}")
+    if form["status"] != w["status"]: W.set_status(c, i, str(form["status"]))
+    c.execute("UPDATE works SET title=%s, priority=%s, rating=%s WHERE id=%s", (str(form["title"]).strip() or w["title"], num("priority"), num("rating"), i))
+    for col in ("started", "finished"):  # only when edited by hand, so a status change can set them
+        if str(form[col]) != str(w[col] or ""): c.execute(f"UPDATE works SET {col} = %s WHERE id = %s", (form[col] or None, i))
+    T.replace(c, "work", i, [str(x) for x in form.getlist("topic")])
+    names = [x.strip() for x in str(form["authors"]).splitlines() if x.strip()]
+    if names != [x["name"] for x in w["creators"] or []]: authors.set_for(c, i, names)
+    sync.index_work(c, i); return back(form, f"/item/{i}")
+
+@page
+def add(req, c, form):
+    q = str(form.get("url", "")).strip()
+    if not q.startswith(("http://", "https://")): raise ValueError("paste a full web address, starting with http")
+    i, _ = W.add(c, q, status="to-read"); return RedirectResponse(f"/item/{i}", 303)
+
+@page
+def note(req, c, form):
+    n = c.execute("SELECT * FROM notes WHERE id = %s", (req.path_params["id"],)).fetchone()
+    if not n: raise ValueError("no such note")
+    if form is not None: T.replace(c, "note", n["id"], [str(x) for x in form.getlist("topic")]); return back(form, f"/note/{n['id']}")
+    return "note.html", dict(n=n, topics=T.ordered(c), chosen={r["path"] for r in c.execute("SELECT path FROM note_topics JOIN topics ON id = topic_id WHERE note_id = %s", (n["id"],))},
+        obsidian=f"obsidian://open?vault={quote(W.v.VAULT.name)}&file={quote(n['path'][:-3], safe='')}")
+
+@page
+def topic_list(req, c, form):
+    n = {r["id"]: r["n"] for r in c.execute("SELECT p.id, count(DISTINCT x.k) n FROM topics p JOIN topics t ON t.path = p.path OR starts_with(t.path, p.path || '/') JOIN (SELECT topic_id, 'w' || work_id k FROM work_topics JOIN works ON works.id = work_id WHERE state = 'accepted' AND status <> 'dropped' UNION ALL SELECT topic_id, 'n' || note_id FROM note_topics WHERE state = 'accepted') x ON x.topic_id = t.id GROUP BY p.id")}
+    return "topics.html", dict(topics=T.ordered(c), n=n)
+
+@page
+def topic_edit(req, c, form):
+    act, p = str(form.get("act")), str(form.get("topic", "")).strip(); new = str(form.get("new", "")).strip()
+    if act == "add": T.ensure(c, p, str(form.get("definition", "")).strip())
+    elif act == "define": c.execute("UPDATE topics SET definition = %s WHERE path = %s", (str(form.get("definition", "")).strip(), p))
+    elif act == "rename":
+        if new in T.definitions(c): raise T.TopicError(f"'{new}' already exists; use merge to combine them")
+        T.move(c, p, new); return RedirectResponse("/topic/" + quote(new), 303)
+    elif act == "merge":
+        if new not in T.definitions(c): raise T.TopicError("pick a topic to merge into")
+        T.move(c, p, new); return RedirectResponse("/topic/" + quote(new), 303)
+    elif act == "remove": T.remove(c, p, bool(form.get("with_subtopics"))); return RedirectResponse("/topics", 303)
+    return back(form, "/topics")
+
+@page
+def topic(req, c, form):
+    p = req.path_params["path"]; t = c.execute("SELECT * FROM topics WHERE path = %s", (p,)).fetchone()
+    if not t: raise T.TopicError(f"no topic '{p}'")
+    a = dict(topic=p); fam = T.family(c, p)
+    ws = c.execute(CARD + f"WHERE w.status NOT IN ('dropped','set-aside','inbox') AND EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND x.state = 'accepted' AND {UNDER}) ORDER BY array_position(ARRAY['reading','to-read','read','mentioned'], w.status), priority NULLS LAST, title", a).fetchall()
+    ns = c.execute(f"SELECT DISTINCT n.* FROM notes n JOIN note_topics x ON x.note_id = n.id JOIN topics t ON t.id = x.topic_id WHERE n.deleted_at IS NULL AND x.state = 'accepted' AND {UNDER} ORDER BY n.title", a).fetchall()
+    return "topic.html", dict(t=t, fam=fam[1:], works=ws, notes=ns, others=[x for x in all_topics(c) if x != p and not x.startswith(p + "/")],
+        waiting=c.execute(f"SELECT count(*) n FROM works w WHERE status = 'inbox' AND EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER})", a).fetchone()["n"])
+
+@page
+def author_list(req, c, form):
+    return "authors.html", dict(rows=c.execute("SELECT cr.*, count(*) n FROM creators cr JOIN work_creators ON creator_id = cr.id JOIN works w ON w.id = work_id WHERE w.status NOT IN ('dropped','set-aside','inbox') GROUP BY cr.id ORDER BY n DESC, name").fetchall())
+
+@page
+def author(req, c, form):
+    i = req.path_params["id"]; a = c.execute("SELECT * FROM creators WHERE id = %s", (i,)).fetchone()
+    if not a: raise ValueError("no such author")
+    if form is not None:
+        if o := str(form.get("other", "")).strip(): authors.alias(c, a["name"], o)
+        if form.get("kind") in ("person", "organization"): c.execute("UPDATE creators SET kind = %s WHERE id = %s", (form["kind"], i))
+        return RedirectResponse(f"/author/{i}", 303)
+    ws = c.execute(CARD + "WHERE w.status NOT IN ('dropped','set-aside') AND EXISTS (SELECT 1 FROM work_creators WHERE work_id = w.id AND creator_id = %s) ORDER BY w.status = 'inbox', published DESC NULLS LAST", (i,)).fetchall()
+    return "author.html", dict(a=a, works=ws, aliases=[r["alias"] for r in c.execute("SELECT alias FROM creator_aliases WHERE creator_id = %s", (i,))])
+
+@page
+def search(req, c, form):
+    g = req.query_params; q = g.get("q", "").strip()
+    return "search.html", dict(q=q, g=g, topics=all_topics(c), rows=run_search(c, q, g.get("topic"), g.get("status"), g.get("kind"), g.get("origin"), 30) if q else [])
+
+@contextlib.asynccontextmanager
+async def life(app):
+    if not os.environ.get("KB_NO_BACKGROUND"): service.start()
+    yield
+    service.stop.set()
+
+R = Route
+app = Starlette(lifespan=life, middleware=[Middleware(SameSite)], routes=[R("/", home), R("/inbox", inbox), R("/triage", triage, methods=["POST"]), R("/item/{id:int}", work), R("/item/{id:int}", work_save, methods=["POST"]),
+    R("/add", add, methods=["POST"]), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
+    R("/authors", author_list), R("/author/{id:int}", author, methods=["GET", "POST"]), R("/search", search)])

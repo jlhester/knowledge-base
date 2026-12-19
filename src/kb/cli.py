@@ -1,0 +1,77 @@
+import argparse, logging, sys
+from . import authors, config, db, topics as T, works
+from .db import tx
+
+def topics_cmd(a):
+    with tx() as c:
+        if a.cmd == "list":
+            for t in T.ordered(c):
+                n = c.execute("""SELECT (SELECT count(DISTINCT work_id) FROM work_topics JOIN topics x ON x.id = topic_id WHERE state = 'accepted' AND (x.path = %(p)s OR starts_with(x.path, %(p)s || '/')))
+                    + (SELECT count(DISTINCT note_id) FROM note_topics JOIN topics x ON x.id = topic_id WHERE x.path = %(p)s OR starts_with(x.path, %(p)s || '/')) n""", dict(p=t["path"])).fetchone()["n"]
+                print(f"{'  ' * t['path'].count('/') + t['path'].split('/')[-1]:<28}{n:>4}  {t['definition']}")
+        elif a.cmd == "add": T.ensure(c, a.topic, a.definition)
+        elif a.cmd == "define": c.execute("UPDATE topics SET definition = %s WHERE path = %s", (a.definition, a.topic)).rowcount or sys.exit("kb: no such topic")
+        elif a.cmd == "rename":
+            if a.new in T.definitions(c): sys.exit(f"kb: '{a.new}' already exists; to combine them: kb topics merge {a.old} {a.new}")
+            T.move(c, a.old, a.new)
+        elif a.cmd == "merge":
+            if a.into not in T.definitions(c): sys.exit(f"kb: no topic '{a.into}'")
+            T.move(c, a.old, a.into)
+        elif a.cmd == "remove": T.remove(c, a.topic, a.with_subtopics)
+
+def find(c, q):
+    if q.isdigit(): return c.execute("SELECT * FROM works WHERE id = %s", (int(q),)).fetchall()
+    return c.execute("SELECT * FROM works WHERE title ILIKE %s AND status NOT IN ('dropped','set-aside') ORDER BY status = 'mentioned', title LIMIT 10", (f"%{q}%",)).fetchall()
+
+def note_cmd(a):
+    with tx() as c:
+        r = find(c, " ".join(a.item))
+        if len(r) != 1: print("\n".join(f"{w['id']:>5}  {w['status']:<10} {w['title']}" for w in r) or "nothing matches"); sys.exit("kb: give the number of the one you want" if r else 1)
+        if r[0]["status"] != "read": works.set_status(c, r[0]["id"], "reading")
+        print(works.create_note(c, r[0]))
+
+def search_cmd(a):
+    from .search import search
+    with tx() as c:
+        for r in search(c, " ".join(a.query), a.topic, a.status, a.kind, "mine" if a.mine else None, a.limit):
+            print(f"{r['work_title'] or r['note_title']}  [{r['kind']}{', ' + r['status'] if r['status'] else ''}]  {r['path'] or r['url'] or ''}\n    {' '.join(r['text'].split())[:200]}\n")
+
+def add_cmd(a):
+    with tx() as c:
+        for u in a.urls: i, new = works.add(c, u, status="to-read"); print(i, "added" if new else "already there")
+
+def serve(a):
+    import uvicorn
+    from .web import app
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s"); logging.getLogger("httpx").setLevel(logging.WARNING); logging.getLogger("watchfiles").setLevel(logging.WARNING); logging.getLogger("pypdf").setLevel(logging.ERROR)
+    db.init(); uvicorn.run(app, host=a.host, port=a.port, access_log=False)
+
+def main():
+    ap = argparse.ArgumentParser(prog="kb"); sub = ap.add_subparsers(required=True)
+    def cmd(n, f, h): s = sub.add_parser(n, help=h); s.set_defaults(f=f); return s
+    cmd("add", add_cmd, "add links to your reading list").add_argument("urls", nargs="+")
+    cmd("note", note_cmd, "create or find the note for an item").add_argument("item", nargs="+")
+    s = cmd("search", search_cmd, "search everything"); s.add_argument("query", nargs="+"); s.add_argument("--mine", action="store_true", help="only your own writing"); s.add_argument("--limit", type=int, default=10)
+    for x in ("topic", "status", "kind"): s.add_argument("--" + x)
+    def syn(a):
+        from .service import run_sync; print("%d notes updated, %d gone, %d passages embedded" % run_sync(a.all))
+    cmd("sync", syn, "copy vault changes into the database now").add_argument("--all", action="store_true", help="re-read every note")
+    def bak(a):
+        from .service import backup; print(backup())
+    cmd("backup", bak, "back up the database now")
+    def imp(a):
+        db.init()
+        with tx() as c: print(works.import_bookmarks(c, a.file))
+    cmd("import", imp, "queue a Chrome bookmark folder for triage").add_argument("file")
+    def ali(a):
+        with tx() as c: authors.alias(c, a.name, a.other)
+    s = cmd("alias", ali, "say that two author names are the same"); s.add_argument("name"); s.add_argument("other")
+    s = cmd("serve", serve, "run the web page and background sync"); s.add_argument("--host", default=config.HOST); s.add_argument("--port", type=int, default=config.PORT)
+    ts = cmd("topics", topics_cmd, "list and edit topics").add_subparsers(dest="cmd", required=True); ts.add_parser("list")
+    for n in ("add", "define"): x = ts.add_parser(n); x.add_argument("topic"); x.add_argument("definition", nargs="?" if n == "add" else None, default="")
+    for n, y in (("rename", "new"), ("merge", "into")): x = ts.add_parser(n); x.add_argument("old"); x.add_argument(y)
+    x = ts.add_parser("remove"); x.add_argument("topic"); x.add_argument("--with-subtopics", action="store_true")
+    a = ap.parse_args()
+    try: a.f(a)
+    except T.TopicError as e: sys.exit(f"kb: {e}")
+    finally: db.close()

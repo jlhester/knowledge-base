@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% block title %}Topics{% endblock %}{% block main %}<h1>Topics</h1>
+{% for t in topics %}{% set d = t.path.count('/') %}<div style="padding:5px 0 5px {{d*22}}px"><a href="/topic/{{t.path|q}}">{{t.path.split('/')[-1]}}</a> <small>{{n.get(t.id,0)}}{% if t.definition %} · {{t.definition}}{% endif %}</small></div>{% endfor %}
+<h2>Add a topic</h2><form method="post"><input type="hidden" name="act" value="add"><label class="f"><span>Name, with / for a subtopic, such as ai-safety/honesty</span><input class="w" name="topic" required></label><label class="f"><span>What belongs in it (guides the suggestions)</span><input class="w" name="definition"></label><button class="pri">Add topic</button></form>{% endblock %}

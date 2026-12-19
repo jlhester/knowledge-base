@@ -1,0 +1,2 @@
+{% extends "base.html" %}{% block title %}{{n.title}}{% endblock %}{% block main %}<h1>{{n.title}}</h1><small>{{n.kind}} · {{n.path}}</small><p><a class="btn pri" href="{{obsidian}}">Open in Obsidian</a></p>
+<div class="note">{{n.body.strip()}}</div><details><summary>Topics</summary><form method="post">{{tcheck(topics, chosen)}}<p><button class="pri">Save</button></p></form></details>{% endblock %}

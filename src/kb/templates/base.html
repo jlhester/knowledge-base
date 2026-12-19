@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{% block title %}Library{% endblock %}</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fbfaf7,#17181a);--fg:light-dark(#22231f,#e6e4de);--mut:light-dark(#65665e,#a09f97);--line:light-dark(#dedcd3,#35373a);--acc:light-dark(#1d5c4b,#86cdb7);--card:light-dark(#fff,#1f2123);--on:light-dark(#fff,#10211c)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}main{max-width:760px;margin:auto;padding:16px 16px 90px}
+a{color:var(--acc)}nav{display:flex;gap:4px 18px;flex-wrap:wrap;max-width:760px;margin:auto;padding:12px 16px 4px}nav a{text-decoration:none;padding:6px 0;color:var(--mut)}nav a.on{color:var(--fg);font-weight:600;box-shadow:0 2px var(--acc)}
+h1{font-size:1.45rem;line-height:1.25;margin:.6em 0 .4em}h2{font-size:1.05rem;margin:1.8em 0 .5em}.mut,small{color:var(--mut);font-size:.88rem}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8px 10px;max-width:100%}button,.btn{cursor:pointer;display:inline-block;background:var(--card);border:1px solid var(--line);border-radius:7px;padding:8px 14px;text-decoration:none}
+.pri{background:var(--acc);color:var(--on);border-color:var(--acc)}:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.grow{flex:1;min-width:0}.item{display:flex;gap:12px;padding:13px 0;border-top:1px solid var(--line)}.item input[type=checkbox]{width:22px;height:22px;flex:none;margin-top:2px}
+.item .t{font-weight:600;text-decoration:none;color:var(--fg)}.item p{margin:.35em 0}.chip{display:inline-block;border:1px solid var(--line);border-radius:5px;padding:0 7px;font-size:.82rem;text-decoration:none;margin:2px 4px 2px 0}.chip.suggested{border-style:dashed;color:var(--mut)}
+.bar{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:10px 0;display:flex;gap:8px;flex-wrap:wrap}.note{white-space:pre-wrap;border-left:3px solid var(--line);padding-left:12px;margin:.6em 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:4px 14px}label.f{display:block;margin:.7em 0}label.f>span{display:block;font-size:.88rem;color:var(--mut)}textarea,input.w{width:100%}details{margin:1em 0}summary{cursor:pointer}
+</style></head><body>
+{% macro meta(w) %}<small>{% for a in (w.creators or [])[:3] %}<a href="/author/{{a.id}}">{{a.name}}</a>{{", " if not loop.last}}{% endfor %}{% if (w.creators or [])|length > 3 %} and {{w.creators|length-3}} more{% endif %}
+{% if w.published %} · {{w.published.year}}{% endif %}{% if w.minutes %} · {{w.minutes}} min{% endif %}{% if w.url and w.kind != 'book' %} · <a href="{{w.url|safe_url}}" rel="noreferrer">{{w.url|host}}</a>{% endif %}{% if w.kind != 'article' %} · {{w.kind}}{% endif %}{% if w.has_note %} · has notes{% endif %}</small>{% endmacro %}
+{% macro chips(w) %}{% for t in w.topics or [] %}<a class="chip {{t.state}}" href="/topic/{{t.path|q}}">{{t.path}}</a>{% endfor %}{% endmacro %}
+{% macro item(w, status=False) %}<div class="item"><div class="grow"><a class="t" href="/item/{{w.id}}">{{w.title}}</a><br>{{meta(w)}}{% if status %} <small>· {{w.status}}</small>{% endif %}<div>{{chips(w)}}</div></div></div>{% endmacro %}
+{% macro tsel(topics, cur) %}<select name="topic" aria-label="Topic"><option value="">All topics</option>{% for t in topics %}<option {{'selected' if t==cur}}>{{t}}</option>{% endfor %}</select>{% endmacro %}
+{% macro tcheck(topics, chosen) %}<div class="grid">{% for t in topics %}<label title="{{t.definition}}"><input type="checkbox" name="topic" value="{{t.path}}" {{'checked' if t.path in chosen}}> {{t.path}}</label>{% endfor %}</div>{% endmacro %}
+<nav>{% for u,n in (('/','Reading'),('/inbox','Triage'),('/search','Search'),('/topics','Topics'),('/authors','Authors')) %}<a href="{{u}}" {% if here==u %}class="on" aria-current="page"{% endif %}>{{n}}{% if u=='/inbox' and counts.n %} ({{counts.n}}){% endif %}</a>{% endfor %}</nav>
+<main>{% block main %}{% endblock %}</main></body></html>

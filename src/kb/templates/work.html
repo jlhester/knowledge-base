@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block title %}{{w.title}}{% endblock %}{% block main %}
+<h1>{{w.title}}</h1>{{meta(w)}}<div>{{chips(w)}}</div>
+<div class="row" style="margin:14px 0">{% if w.url %}<a class="btn" href="{{w.url|safe_url}}" rel="noreferrer">{{'Open on Open Library' if w.kind=='book' else 'Open'}}</a>{% endif %}
+<a class="btn pri" href="{{obsidian}}" {% if not note and w.status not in ('reading','read') %}onclick="fetch('/item/{{w.id}}',{method:'POST',body:new URLSearchParams({only_status:'reading'}),keepalive:true})"{% endif %}>{{'Open notes' if note else 'Start notes'}}</a>
+<form method="post" class="row">{% if w.status in ('inbox','mentioned','set-aside') %}<button name="only_status" value="to-read">Keep</button><button name="only_status" value="dropped">Drop</button>{% elif w.status=='to-read' %}<button name="only_status" value="reading">Start reading</button>{% elif w.status=='reading' %}<button name="only_status" value="read">Finished</button>{% endif %}</form></div>
+{% if w.summary %}<p>{{w.summary}}</p><small>Generated{% if w.summary_source %} from {{w.summary_source}}{% endif %}</small>{% endif %}{% if w.problem %}<p class="mut">{{w.problem}}</p>{% endif %}{% if not w.processed_at and w.kind != 'book' %}<p class="mut">Waiting for a summary</p>{% endif %}
+{% if w.search_terms %}<p class="mut">{{w.search_terms|join(' · ')}}</p>{% endif %}
+{% if note %}<h2>Your notes</h2><div class="note">{{note.body.strip() or 'Empty so far'}}</div>{% endif %}
+{% if mentions %}<h2>In your other notes</h2>{% for m in mentions %}<a href="/note/{{m.nid}}">{{m.title}}</a>{% if m.heading %} <small>· {{m.heading}}</small>{% endif %}<div class="note">{{m.passage}}</div>{% endfor %}{% endif %}
+<details {{'open' if w.status in ('reading','read')}}><summary>Edit</summary><form method="post">
+<label class="f"><span>Title</span><input class="w" name="title" value="{{w.title}}"></label>
+<div class="row"><label class="f"><span>Status</span><select name="status">{% for s in statuses %}<option {{'selected' if s==w.status}}>{{s}}</option>{% endfor %}</select></label>
+<label class="f"><span>Priority</span><select name="priority"><option value="">None</option>{% for n,l in ((1,'Read soon'),(2,'Normal'),(3,'Someday')) %}<option value="{{n}}" {{'selected' if n==w.priority}}>{{l}}</option>{% endfor %}</select></label>
+<label class="f"><span>Rating</span><select name="rating"><option value="">None</option>{% for n in range(1,6) %}<option {{'selected' if n==w.rating}}>{{n}}</option>{% endfor %}</select></label>
+<label class="f"><span>Started</span><input type="date" name="started" value="{{w.started or ''}}"></label><label class="f"><span>Finished</span><input type="date" name="finished" value="{{w.finished or ''}}"></label></div>
+<label class="f"><span>Authors, one per line</span><textarea name="authors" rows="3">{{(w.creators or [])|map(attribute='name')|join('\n')}}</textarea></label>
+<h2>Topics</h2>{{tcheck(topics, chosen)}}<p><button class="pri">Save</button></p></form></details>{% endblock %}
