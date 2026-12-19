@@ -21,6 +21,14 @@ def day(d, precision=None): return str(d.year) if precision == "year" else f"{d:
 tpl.env.filters["day"] = day
 SORTS = {"added-new": ("Newest added", "w.added DESC, w.id DESC"), "added-old": ("Oldest added", "w.added, w.id"),
     "published-new": ("Newest published", "w.published DESC NULLS LAST, w.id"), "published-old": ("Oldest published", "w.published NULLS LAST, w.id")}
+def tree(topics):
+    """Topics grouped for menus: (main topic, [(subtopic, its name under the main one)])."""
+    out = {}
+    for t in topics:
+        p = t if isinstance(t, str) else t["path"]; top, _, rest = p.partition("/"); subs = out.setdefault(top, [])
+        if rest: subs.append((p, rest.replace("/", " › ")))
+    return list(out.items())
+tpl.env.filters["tree"] = tree; tpl.env.filters["zip"] = zip
 tpl.env.globals["kinds"] = W.KINDS
 tpl.env.globals["sorts"] = {k: n for k, (n, _) in SORTS.items()}
 tpl.env.filters["q"] = lambda s: quote(s, safe="/")
@@ -157,7 +165,7 @@ def topic_list(req, c, form):
 @page
 def tag(req, c, form):
     """Add a topic to items or a note, creating it if it's new."""
-    p = T.tidy(str(form.get("newtopic", ""))); ids = [int(x) for x in form.getlist("id")]
+    p = T.tidy(str(form.get("newtopic") or form.get("picktopic") or "")); ids = [int(x) for x in form.getlist("id")]
     if not p: raise ValueError("type a topic name first")
     if not ids and not form.get("note"): raise ValueError("select at least one item first")
     T.ensure(c, p)

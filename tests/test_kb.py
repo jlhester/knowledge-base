@@ -260,3 +260,13 @@ def test_edit_everything(vault, monkeypatch, capsys):
     assert t.post(f"/note/{n}", data=dict(status="draft"), headers=H, follow_redirects=False).status_code == 303
     (vault / "library/blogs/B.md").write_text("b2"); sync.sync_all(db.tx)
     with db.tx() as c: assert c.execute("SELECT status FROM notes WHERE id = %s", (n,)).fetchone()["status"] == "draft"
+
+def test_topic_menus_are_grouped(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    assert web.tree(["ai", "ai/evals", "ai/evals/x", "search"]) == [("ai", [("ai/evals", "evals"), ("ai/evals/x", "evals › x")]), ("search", [])]
+    with db.tx() as c: i = W.add(c, "https://a.org/1", "One")[0]
+    h = t.get("/inbox?topic=ai/evals").text; assert '<optgroup label="ai"><option value="ai" >All ai</option>' in h and '<option value="ai/evals" selected>evals</option>' in h
+    assert t.post("/tag", data=dict(id=i, picktopic="ai/evals", newtopic=""), headers={"origin": "http://localhost"}, follow_redirects=False).status_code == 303
+    assert 'value="ai/evals" checked' in t.get(f"/item/{i}").text
