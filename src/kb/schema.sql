@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS works (
   summary text, summary_source text, search_terms text[] NOT NULL DEFAULT '{}',
   scores jsonb, proposed_topic text, problem text, processed_at timestamptz);
 CREATE INDEX IF NOT EXISTS works_status ON works(status);
+-- Your order for Up next. Set on every to-read item, empty on everything else. (priority is no longer used, apart from here.)
+ALTER TABLE works ADD COLUMN IF NOT EXISTS position int;
+UPDATE works w SET position = x.n FROM (SELECT id, (SELECT coalesce(max(position), 0) FROM works WHERE status = 'to-read') + row_number() OVER (ORDER BY priority NULLS LAST, decided_at DESC NULLS LAST, id) n
+  FROM works WHERE status = 'to-read' AND position IS NULL) x WHERE w.id = x.id;
 -- Your files. A copy of the vault's library/ folder, apart from topics and status on ideas and drafts.
 CREATE TABLE IF NOT EXISTS notes (
   id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

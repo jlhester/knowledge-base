@@ -6,7 +6,7 @@ import httpx
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
-from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 from markupsafe import Markup, escape
@@ -63,13 +63,15 @@ def back(form, default="/"):
     b = str(form.get("back") or default); return RedirectResponse(b if b.startswith("/") and not b.startswith(("//", "/\\")) else default, 303)
 def all_topics(c): return [t["path"] for t in T.ordered(c)]
 
+async def icon(req): return FileResponse(Path(__file__).parent / "static" / req.url.path[1:], headers={"cache-control": "max-age=86400"})
+
 @page
 def home(req, c, form):
     topic = req.query_params.get("topic") or None; kind = req.query_params.get("kind") or None
     f = f" AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER})) AND (%(kind)s::text IS NULL OR w.kind = %(kind)s)"
-    a = dict(topic=topic, kind=kind); sort = req.query_params.get("sort"); order = SORTS.get(sort, ("", "priority NULLS LAST, decided_at DESC NULLS LAST, id"))[1]
+    a = dict(topic=topic, kind=kind); sort = req.query_params.get("sort"); order = SORTS.get(sort, ("", "w.position NULLS LAST, w.id"))[1]; edit = bool(req.query_params.get("edit")) and sort not in SORTS
     return "home.html", dict(reading=c.execute(CARD + "WHERE status = 'reading'" + f + " ORDER BY started DESC NULLS LAST", a).fetchall(), topics=all_topics(c), topic=topic, kind=kind, sort=sort,
-        next=c.execute(CARD + "WHERE status = 'to-read'" + f + f" ORDER BY {order} LIMIT 100", a).fetchall(),
+        next=c.execute(CARD + "WHERE status = 'to-read'" + f + f" ORDER BY {order} LIMIT {1000 if edit else 100}", a).fetchall(), edit=edit, here_url="/?" + urlencode({k: x for k, x in dict(topic=topic, kind=kind, edit=1).items() if x}), list_url="/?" + urlencode({k: x for k, x in dict(topic=topic, kind=kind).items() if x}),
         done=c.execute(CARD + "WHERE status = 'read'" + f + " ORDER BY finished DESC NULLS LAST LIMIT 10", a).fetchall())
 
 @page
@@ -89,8 +91,17 @@ def triage(req, c, form):
     to = {"keep": "to-read", "soon": "to-read", "drop": "dropped", "inbox": "inbox"}[act]
     for i in ids:
         W.set_status(c, i, to)
-        if act == "soon": c.execute("UPDATE works SET priority = 1 WHERE id = %s", (i,))
+    if act == "soon" and ids: W.place(c, ids)
     return back(form, "/inbox")
+
+@page
+def queue(req, c, form):
+    i = int(form["id"]); act = form.get("act"); num = lambda k: int(form[k]) if form.get(k) else None
+    if act == "add": W.set_status(c, i, "to-read")
+    elif act == "remove": W.set_status(c, i, "inbox")
+    elif act == "top" or num("before") or num("after"): W.place(c, [i], num("before"), num("after"))
+    else: raise ValueError("nothing to do")
+    return back(form)
 
 def one(c, i):
     w = c.execute(CARD + "WHERE w.id = %s", (i,)).fetchone()
@@ -108,7 +119,7 @@ def work_save(req, c, form):
     i = req.path_params["id"]; w = one(c, i); num = lambda k: int(form[k]) if form.get(k) else None
     if "only_status" in form: W.set_status(c, i, str(form["only_status"])); return back(form, f"/item/{i}")
     if form["status"] != w["status"]: W.set_status(c, i, str(form["status"]))
-    c.execute("UPDATE works SET title=%s, priority=%s, rating=%s WHERE id=%s", (str(form["title"]).strip() or w["title"], num("priority"), num("rating"), i))
+    c.execute("UPDATE works SET title=%s, rating=%s WHERE id=%s", (str(form["title"]).strip() or w["title"], num("rating"), i))
     for col in ("started", "finished"):  # only when edited by hand, so a status change can set them
         if str(form[col]) != str(w[col] or ""): c.execute(f"UPDATE works SET {col} = %s WHERE id = %s", (form[col] or None, i))
     pub = str(form.get("published", "")).strip()
@@ -124,7 +135,9 @@ def work_save(req, c, form):
 def add(req, c, form):
     q = str(form.get("url", "")).strip()
     if not q.startswith(("http://", "https://")): raise ValueError("paste a full web address, starting with http")
-    i, _ = W.add(c, q, status="to-read"); return RedirectResponse(f"/item/{i}", 303)
+    i, new = W.add(c, q, status="to-read")
+    if not new and one(c, i)["status"] in ("inbox", "dropped", "set-aside"): W.set_status(c, i, "to-read")
+    return back(form, f"/item/{i}")
 
 @page
 def note(req, c, form):
@@ -181,7 +194,7 @@ def author(req, c, form):
 @page
 def search(req, c, form):
     g = req.query_params; q = g.get("q", "").strip()
-    return "search.html", dict(q=q, g=g, topics=all_topics(c), rows=run_search(c, q, g.get("topic"), g.get("status"), g.get("kind"), g.get("origin"), 30) if q else [])
+    return "search.html", dict(q=q, g=g, url="/search?" + urlencode(dict(g)), topics=all_topics(c), rows=run_search(c, q, g.get("topic"), g.get("status"), g.get("kind"), g.get("origin"), 30) if q else [])
 
 async def ask_page(req):
     from .ask import ask
@@ -201,5 +214,5 @@ async def life(app):
 
 R = Route
 app = Starlette(lifespan=life, middleware=[Middleware(SameSite)], routes=[R("/", home), R("/inbox", inbox), R("/triage", triage, methods=["POST"]), R("/item/{id:int}", work), R("/item/{id:int}", work_save, methods=["POST"]),
-    R("/add", add, methods=["POST"]), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
+    R("/add", add, methods=["POST"]), R("/queue", queue, methods=["POST"]), R("/favicon.svg", icon), R("/apple-touch-icon.png", icon), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
     R("/authors", author_list), R("/author/{id:int}", author, methods=["GET", "POST"]), R("/search", search), R("/ask", ask_page)])

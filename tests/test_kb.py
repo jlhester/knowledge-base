@@ -152,10 +152,36 @@ def test_dates(vault, monkeypatch):
         a, b = (W.add(c, f"https://a.org/{x}", x)[0] for x in ("Aaa", "Bbb"))
         assert str(c.execute("SELECT added FROM works WHERE id = %s", (a,)).fetchone()["added"]) == today
         c.execute("UPDATE works SET published = '2020-02-03', published_precision = 'day', added = '2024-05-06' WHERE id = %s", (a,))
-    t = TestClient(web.app, base_url="http://localhost"); edit = dict(title="Bbb", status="inbox", priority="", rating="", started="", finished="", authors="")
+    t = TestClient(web.app, base_url="http://localhost"); edit = dict(title="Bbb", status="inbox", rating="", started="", finished="", authors="")
     post = lambda p: t.post(f"/item/{b}", data=edit | {"published": p}, headers={"origin": "http://localhost"}, follow_redirects=False).status_code
     assert post("2021") == 303 and post("last week") == 400 and post("2021-13-40") == 400
     assert "Published 2021 " in t.get(f"/item/{b}").text.replace("\n", " ")
     pos = lambda s: (lambda h: h.index(">Aaa<") < h.index(">Bbb<"))(t.get("/inbox?sort=" + s).text)
     assert pos("published-old") and not pos("published-new") and pos("added-old") and not pos("added-new") and t.get("/inbox?sort=x;drop").status_code == 200
     h = t.get("/inbox").text; assert "Published Feb 3, 2020" in h and "Added May 6, 2024" in h
+
+def test_up_next(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    def order():
+        with db.tx() as c: return "".join(r["title"] for r in c.execute("SELECT title FROM works WHERE status = 'to-read' ORDER BY position"))
+    with db.tx() as c: ids = {x: W.add(c, f"https://a.org/{x}", x, "to-read" if x in "ABCD" else "inbox")[0] for x in "ABCDEFG"}
+    post = lambda u, **k: t.post(u, data={a: ids.get(v, v) if isinstance(v, str) else [ids[x] for x in v] for a, v in k.items()}, headers={"origin": "http://localhost"}, follow_redirects=False).status_code
+    assert order() == "ABCD"
+    assert post("/queue", id="D", before="B") == 303 and order() == "ADBC" and post("/queue", id="A", after="C") == 303 and order() == "DBCA"
+    assert post("/queue", id="C", act="top") == 303 and order() == "CDBA"
+    assert post("/queue", id="D", act="remove") == 303 and order() == "CBA" and post("/queue", id="D", act="add") == 303 and order() == "CBAD"
+    assert post("/queue", id="E", before="A") == 400 and post("/queue", id="A", before="E") == 400 and post("/queue", id="A", before="A") == 400 and order() == "CBAD"
+    assert post("/triage", id=["E", "F"], act="soon") == 303 and order() == "EFCBAD" and post("/triage", id=["G"], act="keep") == 303 and order() == "EFCBADG"
+    assert post("/item/%d" % ids["E"], only_status="reading") == 303 and order() == "FCBADG"
+    with db.tx() as c: W.set_status(c, ids["F"], "dropped")
+    assert post("/add", url="https://a.org/F", back="/?edit=1") == 303 and order() == "CBADGF"
+    db.init(); assert order() == "CBADGF"
+    h = t.get("/?edit=1").text; assert h.index(">C<") < h.index(">B<") < h.index(">F<") and "Edit list" in t.get("/").text
+
+def test_icons():
+    from starlette.testclient import TestClient
+    from kb import web
+    t = TestClient(web.app, base_url="http://localhost")
+    for p in ("/favicon.svg", "/apple-touch-icon.png"): assert t.get(p).headers["content-type"].startswith("image/")
