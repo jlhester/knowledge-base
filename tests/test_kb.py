@@ -114,3 +114,28 @@ def test_youtube_description_with_escapes():
 def test_video_speakers_not_credits():
     h = "Channel: C\nTitle: Big Talk | Neel Nanda\nDescription: In this lecture, Professor Ann Lee covers probes.\nThanks to Bo Diaz for supporting us.\nTranslated by Vi Tran"
     assert llm.speaks("Neel Nanda", h) and llm.speaks("Professor Ann Lee", h) and not llm.speaks("Bo Diaz", h) and not llm.speaks("Vi Tran", h)
+
+def test_suggest_again_keeps_your_topics(vault, monkeypatch):
+    with db.tx() as c:
+        i, _ = W.add(c, "https://a.org/1", "One"); c.execute("UPDATE works SET summary = 's'"); T.assign(c, "work", i, ["search"]); T.assign(c, "work", i, ["ai/evals"], "suggested")
+        assert W.next_for_topics(c) == i
+    seen = {}
+    def fake(system, user, schema, limit, temp): seen.update(schema["properties"]); return {"main_subject": "x", "ai/control": 10, "ai/evals": 3}
+    monkeypatch.setattr(llm, "chat", fake); W.suggest_again(db.tx, i)
+    with db.tx() as c: assert {r["path"]: r["state"] for r in c.execute("SELECT path, state FROM work_topics JOIN topics ON id = topic_id")} == {"search": "accepted", "ai/control": "suggested"} and W.next_for_topics(c) is None
+    assert "ai" not in seen and "ai/evals" in seen
+
+def test_ask_citations():
+    from kb.ask import tidy
+    a, s = tidy("One [3]. Two [1, 3]. Made up [9].", ["a", "b", "c"]); assert a == "One [1]. Two [2][1]. Made up ." and s == ["c", "a"]
+
+def test_ask_searches_by_any_word(vault, monkeypatch):
+    from kb import ask
+    monkeypatch.setattr(llm, "embed", lambda t, query=False: 1 / 0); monkeypatch.setattr(llm, "say", lambda s, u, limit=700: "Yes [1]." if "walrus" in u.split("Question:")[0] else "no")
+    (vault / "library/ideas/a.md").write_text("the walrus sleeps"); sync.sync_all(db.tx)
+    answer, src = ask.ask(db.tx, "what does a walrus eat for breakfast"); assert answer == "Yes [1]." and src[0]["note_title"] == "a"
+    assert ask.ask(db.tx, "quantum chromodynamics")[1] == []
+
+def test_ask_page_escapes():
+    from kb.web import cite
+    assert cite("<b>x</b> [2]") == '&lt;b&gt;x&lt;/b&gt; <a href="#s2">[2]</a>'

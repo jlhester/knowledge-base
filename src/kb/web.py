@@ -1,12 +1,14 @@
-import contextlib, os
+import contextlib, os, re
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
+import httpx
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
+from markupsafe import Markup, escape
 from . import authors, config, service, sync, topics as T, works as W
 from .db import tx
 from .search import search as run_search
@@ -15,6 +17,10 @@ tpl = Jinja2Templates(Path(__file__).parent / "templates")
 tpl.env.filters["host"] = lambda u: (urlsplit(u or "").hostname or "").removeprefix("www.")
 tpl.env.filters["safe_url"] = lambda u: u if (u or "").startswith(("http://", "https://")) else "#"
 tpl.env.filters["q"] = lambda s: quote(s, safe="/")
+def cite(text):
+    """Escaped answer text with [n] linked to its source."""
+    return Markup(re.sub(r"\[(\d+)\]", r'<a href="#s\1">[\1]</a>', str(escape(text))))
+tpl.env.filters["cite"] = cite
 PAGE = 40
 CARD = """SELECT w.*, (SELECT json_agg(json_build_object('id', cr.id, 'name', cr.name) ORDER BY position) FROM work_creators JOIN creators cr ON cr.id = creator_id WHERE work_id = w.id) creators,
   (SELECT json_agg(json_build_object('path', t.path, 'state', state) ORDER BY t.path) FROM work_topics JOIN topics t ON t.id = topic_id WHERE work_id = w.id) topics,
@@ -167,6 +173,16 @@ def search(req, c, form):
     g = req.query_params; q = g.get("q", "").strip()
     return "search.html", dict(q=q, g=g, topics=all_topics(c), rows=run_search(c, q, g.get("topic"), g.get("status"), g.get("kind"), g.get("origin"), 30) if q else [])
 
+async def ask_page(req):
+    from .ask import ask
+    q = req.query_params.get("q", "").strip(); topic = req.query_params.get("topic") or None; mine = bool(req.query_params.get("mine")); answer, src, problem = "", [], None
+    def go():
+        with tx() as c: n = c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, 0 waiting FROM works").fetchone(); tops = all_topics(c)
+        return n, tops, ask(tx, q, topic, mine) if q else ("", [])
+    try: n, tops, (answer, src) = await run_in_threadpool(go)
+    except httpx.HTTPError: n, tops, problem = dict(n=0), [], "The local model isn't responding. Check that Ollama is running, then try again."
+    return tpl.TemplateResponse(req, "ask.html", dict(q=q, topic=topic, mine=mine, topics=tops, answer=answer, sources=src, problem=problem, counts=n, here="/ask"))
+
 @contextlib.asynccontextmanager
 async def life(app):
     if not os.environ.get("KB_NO_BACKGROUND"): service.start()
@@ -176,4 +192,4 @@ async def life(app):
 R = Route
 app = Starlette(lifespan=life, middleware=[Middleware(SameSite)], routes=[R("/", home), R("/inbox", inbox), R("/triage", triage, methods=["POST"]), R("/item/{id:int}", work), R("/item/{id:int}", work_save, methods=["POST"]),
     R("/add", add, methods=["POST"]), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
-    R("/authors", author_list), R("/author/{id:int}", author, methods=["GET", "POST"]), R("/search", search)])
+    R("/authors", author_list), R("/author/{id:int}", author, methods=["GET", "POST"]), R("/search", search), R("/ask", ask_page)])

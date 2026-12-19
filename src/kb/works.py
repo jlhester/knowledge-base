@@ -89,6 +89,21 @@ def process(tx, wid):
         sync.index_work(c, wid)
     return p.problem or "ok"
 
+def suggest_again(tx, wid):
+    """Redo an item's topics from its saved summary, after the topics have changed."""
+    with tx() as c: w = c.execute("SELECT * FROM works WHERE id = %s", (wid,)).fetchone(); allowed = topics.definitions(c)
+    got, proposed, scores = llm.pick_topics(w["title"], w, allowed)
+    with tx() as c:
+        now = c.execute("SELECT status FROM works WHERE id = %s FOR UPDATE", (wid,)).fetchone()["status"]
+        c.execute("UPDATE works SET scores = %s, proposed_topic = %s WHERE id = %s", (json.dumps(scores), (proposed or [None])[0], wid))
+        if now != "inbox" and w["status"] == "inbox": return  # triaged in the meantime
+        c.execute("DELETE FROM work_topics WHERE work_id = %s AND (state = 'suggested' OR %s)", (wid, now != "inbox"))
+        topics.assign(c, "work", wid, got, "suggested" if now == "inbox" else "accepted")
+
+def next_for_topics(c):
+    r = c.execute("SELECT id FROM works WHERE scores IS NULL AND summary IS NOT NULL AND kind <> 'book' AND status IN ('inbox','read') ORDER BY status = 'inbox', id LIMIT 1").fetchone()
+    return r and r["id"]
+
 def next_unprocessed(c):
     r = c.execute("SELECT id FROM works WHERE processed_at IS NULL AND url IS NOT NULL AND kind <> 'book' AND status IN ('inbox','to-read','reading','read') ORDER BY status = 'inbox', id LIMIT 1").fetchone()
     return r and r["id"]

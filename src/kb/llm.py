@@ -56,11 +56,12 @@ def choose(scores):
 
 def pick_topics(title, d, topics):
     # Asking for a short list made the model favor the first topics; scoring each one does not.
-    leaves = sorted((t for t in topics if not any(o.startswith(t + "/") for o in topics)), key=lambda t: t.split("/")[-1])
+    # Groups without a definition only hold their subtopics, so they are not suggested themselves.
+    leaves = sorted((t for t in topics if topics[t] or not any(o.startswith(t + "/") for o in topics)), key=lambda t: t.split("/")[-1])
     schema = {"type": "object", "required": ["main_subject", *leaves], "properties": {"main_subject": {"type": "string"}, **{t: {"type": "integer", "minimum": 0, "maximum": 10} for t in leaves}}}
     user = (f"Article title: {title}\nSummary: {d['summary']}\nTerms: {', '.join(d['search_terms'])}\n\nTopics:\n" + "\n".join(f"{t}: {topics[t]}".rstrip(": ") for t in leaves)
             + "\n\nState the main subject in a few words, then score every topic 0 to 10 for how well it describes what this article is about. 10: the article's central subject. 7: a major theme. 4: mentioned. 0: unrelated. "
-              "Most topics should score 0 to 3. Judge each topic by its definition, and do not score a topic highly just because the article is about AI.")
+              "Most topics should score 0 to 3. Judge each topic by its definition, and do not score a topic highly just because the article is about AI or AI safety.")
     s = chat("You file articles in a personal library.", user, schema, 120 + 20 * len(leaves), 0)
     subject = s.pop("main_subject"); got = choose(s)
     return got, [] if got else [subject], {k: n for k, n in s.items() if n >= 4}
@@ -70,3 +71,8 @@ def embed(texts, query=False):
     if query: texts = [f"Instruct: Given a question or topic, find relevant passages from personal notes and article summaries\nQuery: {t}" for t in texts]
     r = httpx.post(OLLAMA + "/api/embed", timeout=120, trust_env=False, json={"model": EMBED, "input": texts, "truncate": True, "keep_alive": -1})
     r.raise_for_status(); return r.json()["embeddings"]
+
+def say(system, user, limit=700):
+    r = httpx.post(OLLAMA + "/api/chat", timeout=300, trust_env=False, json={"model": MODEL, "stream": False, "think": False, "keep_alive": -1,
+        "options": {"temperature": 0.1, "num_ctx": 8192, "num_predict": limit}, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+    r.raise_for_status(); return re.sub(r"<think>.*?</think>", "", r.json()["message"]["content"], flags=re.S).strip()

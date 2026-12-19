@@ -17,6 +17,7 @@ def topics_cmd(a):
         elif a.cmd == "merge":
             if a.into not in T.definitions(c): sys.exit(f"kb: no topic '{a.into}'")
             T.move(c, a.old, a.into)
+        elif a.cmd == "resuggest": print(c.execute("UPDATE works SET scores = NULL WHERE status = 'inbox' AND summary IS NOT NULL").rowcount, "items queued")
         elif a.cmd == "remove": T.remove(c, a.topic, a.with_subtopics)
 
 def find(c, q):
@@ -36,6 +37,11 @@ def search_cmd(a):
         for r in search(c, " ".join(a.query), a.topic, a.status, a.kind, "mine" if a.mine else None, a.limit):
             print(f"{r['work_title'] or r['note_title']}  [{r['kind']}{', ' + r['status'] if r['status'] else ''}]  {r['path'] or r['url'] or ''}\n    {' '.join(r['text'].split())[:200]}\n")
 
+def ask_cmd(a):
+    from .ask import ask
+    answer, src = ask(tx, " ".join(a.question), a.topic, a.mine); print(answer + "\n")
+    for i, r in enumerate(src, 1): print(f"[{i}] {r['work_title'] or r['note_title']} ({'your notes' if r['origin'] == 'mine' else 'summary'})  {r['path'] if r['origin'] == 'mine' else r['url'] or ''}")
+
 def add_cmd(a):
     with tx() as c:
         for u in a.urls: i, new = works.add(c, u, status="to-read"); print(i, "added" if new else "already there")
@@ -53,6 +59,11 @@ def main():
     cmd("note", note_cmd, "create or find the note for an item").add_argument("item", nargs="+")
     s = cmd("search", search_cmd, "search everything"); s.add_argument("query", nargs="+"); s.add_argument("--mine", action="store_true", help="only your own writing"); s.add_argument("--limit", type=int, default=10)
     for x in ("topic", "status", "kind"): s.add_argument("--" + x)
+    s = cmd("ask", ask_cmd, "ask a question, answered from your library by the local model"); s.add_argument("question", nargs="+"); s.add_argument("--topic"); s.add_argument("--mine", action="store_true", help="only use your own writing")
+    def mcp(a):
+        from .mcp_server import server
+        server.run()
+    cmd("mcp", mcp, "let other agents search the library, read-only")
     def syn(a):
         from .service import run_sync; print("%d notes updated, %d gone, %d passages embedded" % run_sync(a.all))
     cmd("sync", syn, "copy vault changes into the database now").add_argument("--all", action="store_true", help="re-read every note")
@@ -67,7 +78,7 @@ def main():
         with tx() as c: authors.alias(c, a.name, a.other)
     s = cmd("alias", ali, "say that two author names are the same"); s.add_argument("name"); s.add_argument("other")
     s = cmd("serve", serve, "run the web page and background sync"); s.add_argument("--host", default=config.HOST); s.add_argument("--port", type=int, default=config.PORT)
-    ts = cmd("topics", topics_cmd, "list and edit topics").add_subparsers(dest="cmd", required=True); ts.add_parser("list")
+    ts = cmd("topics", topics_cmd, "list and edit topics").add_subparsers(dest="cmd", required=True); ts.add_parser("list"); ts.add_parser("resuggest", help="redo suggestions for untriaged items after changing topics")
     for n in ("add", "define"): x = ts.add_parser(n); x.add_argument("topic"); x.add_argument("definition", nargs="?" if n == "add" else None, default="")
     for n, y in (("rename", "new"), ("merge", "into")): x = ts.add_parser(n); x.add_argument("old"); x.add_argument(y)
     x = ts.add_parser("remove"); x.add_argument("topic"); x.add_argument("--with-subtopics", action="store_true")

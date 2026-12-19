@@ -25,8 +25,15 @@ def watcher():
 
 def describer():
     while not stop.is_set():
-        with tx() as c: i = works.next_unprocessed(c)
+        with tx() as c: again = works.next_for_topics(c); i = again or works.next_unprocessed(c)
         if i is None: stop.wait(5); continue
+        if again:
+            try: works.suggest_again(tx, i); continue
+            except httpx.TransportError as e: log.warning("local model unavailable, retrying in a minute: %s", e); stop.wait(60); continue
+            except Exception:
+                log.exception("topics for item %d failed", i)
+                with tx() as c: c.execute("UPDATE works SET scores = '{}' WHERE id = %s", (i,))
+                continue
         try: t = time.time(); r = works.process(tx, i); log.info("item %d: %s (%.0fs)", i, r, time.time() - t); sync.embed_pending(tx)
         except httpx.TransportError as e: log.warning("local model unavailable, retrying in a minute: %s", e); stop.wait(60)
         except Exception as e:

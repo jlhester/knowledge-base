@@ -78,12 +78,27 @@ Mail, shopping, job postings and home pages are set aside for you to check. The 
 ```sh
 uv run kb add <url>                 # add to your reading list
 uv run kb note "part of a title"    # create or find the note for an item
+uv run kb ask "what is ...?"        # answered from your library, with sources
 uv run kb search "reward hacking"   # add --mine for only your own writing
-uv run kb topics list               # also: add, define, rename, merge, remove
+uv run kb topics list               # also: add, define, rename, merge, remove, resuggest
 uv run kb alias "Full Name" username
 uv run kb sync                      # runs by itself while the service is up
 uv run kb backup                    # also runs daily
 ```
+
+## Asking questions
+
+`kb ask` and the Ask page find the passages closest to your question, then have the local model answer from those alone, with a citation for each source. If your library doesn't cover something, it should say so. It's a small model, so check the source before relying on an answer.
+
+### Other agents
+
+`kb mcp` is a read-only [MCP](https://modelcontextprotocol.io/) server, so other agents can search and read the library. For Claude Code:
+
+```sh
+claude mcp add --scope user knowledge-base -- "$PWD/.venv/bin/kb" mcp
+```
+
+> An agent that runs on a cloud model sends whatever it reads to that provider, including your notes. `kb ask` stays on your machine.
 
 ## Code
 
@@ -96,6 +111,7 @@ uv run kb backup                    # also runs daily
 | `works.py` | Importing, processing, status changes and notes |
 | `topics.py`, `authors.py` | Editing topics, and merging author names |
 | `search.py` | Full-text and [pgvector](https://github.com/pgvector/pgvector) results merged into one ranking |
+| `ask.py`, `mcp_server.py` | Answering questions, and access for other agents |
 | `service.py` | Vault watcher, summary queue and daily backup |
 | `web.py`, `templates/` | The web page |
 
