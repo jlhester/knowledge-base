@@ -21,7 +21,7 @@ def topics_cmd(a):
 
 def find(c, q):
     if q.isdigit(): return c.execute("SELECT * FROM works WHERE id = %s", (int(q),)).fetchall()
-    return c.execute("SELECT * FROM works WHERE title ILIKE %s AND status NOT IN ('dropped','set-aside') ORDER BY status = 'mentioned', title LIMIT 10", (f"%{q}%",)).fetchall()
+    return c.execute("SELECT * FROM works WHERE title ILIKE %s AND status NOT IN ('dropped','set-aside') ORDER BY status =  title LIMIT 10", (f"%{q}%",)).fetchall()
 
 def note_cmd(a):
     with tx() as c:

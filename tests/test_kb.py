@@ -10,16 +10,16 @@ def testdb():
 
 @pytest.fixture
 def vault(tmp_path, monkeypatch, testdb):
-    monkeypatch.setattr(v, "VAULT", tmp_path); monkeypatch.setattr(sync, "DIRS", ("library", "blogs", "classes")); monkeypatch.setattr(sync, "FILES", ("Projects/Ideas.md",))
-    for d in ("library/articles", "library/books", "library/ideas", "blogs", "classes", "Projects", "Private"): (tmp_path / d).mkdir(parents=True)
+    monkeypatch.setattr(v, "VAULT", tmp_path)
+    for d in ("library/articles", "library/books", "library/ideas", "library/blogs", "Private"): (tmp_path / d).mkdir(parents=True)
     with db.tx() as c:
         for t in ("works", "notes", "creators", "topics"): c.execute(f"TRUNCATE {t} CASCADE")
         for p, d in (("ai", ""), ("ai/evals", "tests"), ("ai/control", ""), ("safety", ""), ("safety/evals", ""), ("search", "")): T.ensure(c, p, d)
     return tmp_path
 
-def test_only_indexed_folders(vault):
-    (vault / "Private/x.md").write_text("private"); (vault / "Home.md").write_text("private"); (vault / "classes/s1.md").write_text("ok"); (vault / "Projects/other.md").write_text("no"); (vault / "Projects/Ideas.md").write_text("yes")
-    assert list(sync.paths()) == ["classes/s1.md", "Projects/Ideas.md"]
+def test_only_reads_library(vault):
+    (vault / "Private/x.md").write_text("private"); (vault / "Home.md").write_text("private"); (vault / "library/ideas/a.md").write_text("ok")
+    assert list(sync.paths()) == ["library/ideas/a.md"]
 
 def test_sync_note_lifecycle(vault):
     with db.tx() as c: i, _ = W.add(c, "https://a.org/p/one?utm_source=x", "One", "to-read"); T.assign(c, "work", i, ["search"])
@@ -28,7 +28,7 @@ def test_sync_note_lifecycle(vault):
     p.rename(vault / "library/articles/Renamed.md"); sync.sync_all(db.tx)
     with db.tx() as c: assert [r["path"] for r in c.execute("SELECT path FROM notes WHERE work_id = %s AND deleted_at IS NULL", (i,))] == ["library/articles/Renamed.md"]
     assert (vault / "library/articles/Renamed.md").read_text() == text
-    (vault / "library/articles/Renamed.md").unlink(); (vault / "classes/k.md").write_text("k"); sync.sync_all(db.tx)
+    (vault / "library/articles/Renamed.md").unlink(); (vault / "library/ideas/k.md").write_text("k"); sync.sync_all(db.tx)
     with db.tx() as c:
         assert c.execute("SELECT status FROM works WHERE id = %s", (i,)).fetchone()["status"] == "to-read" and c.execute("SELECT count(*) n FROM work_topics WHERE work_id = %s", (i,)).fetchone()["n"] == 1
         assert not c.execute("SELECT 1 FROM chunks WHERE text LIKE '%%zebra%%'").fetchone()
@@ -40,15 +40,15 @@ def test_idea_keeps_topics_when_renamed(vault):
     with db.tx() as c: assert c.execute("SELECT title FROM notes JOIN note_topics ON note_id = id WHERE deleted_at IS NULL").fetchone()["title"] == "B"
 
 def test_empty_vault_is_not_deletion(vault):
-    (vault / "blogs/a.md").write_text("x"); sync.sync_all(db.tx); (vault / "blogs/a.md").unlink()
+    (vault / "library/blogs/a.md").write_text("x"); sync.sync_all(db.tx); (vault / "library/blogs/a.md").unlink()
     with pytest.raises(RuntimeError): sync.sync_all(db.tx)
 
-def test_class_note_mentions(vault):
-    (vault / "classes/s1.md").write_text("# Prework\n[A paper](https://arxiv.org/pdf/2410.09114v2)\n- first point\n\t- deeper\n\n[Other one](https://b.org/x)\n- second\nsee https://c.org/y, ok\n"); sync.sync_all(db.tx)
+def test_links_between_items(vault):
+    with db.tx() as c: W.add(c, "https://arxiv.org/abs/2410.09114", "Paper")
+    (vault / "library/ideas/i.md").write_text("# Evals\n- see [this](https://arxiv.org/pdf/2410.09114v2)\n\t- deeper\n- and https://unknown.org/x\n"); sync.sync_all(db.tx)
     with db.tx() as c:
-        m = {r["url"]: r for r in c.execute("SELECT url, title, status, heading, passage FROM mentions JOIN works ON id = work_id")}
-        assert m["https://arxiv.org/abs/2410.09114"]["passage"].endswith("- first point\n\t- deeper") and m["https://b.org/x"]["title"] == "Other one" and "https://c.org/y" in m
-        assert W.add(c, "https://arxiv.org/abs/2410.09114")[1] and c.execute("SELECT status FROM works WHERE url LIKE '%%2410%%'").fetchone()["status"] == "inbox"
+        m = c.execute("SELECT * FROM mentions").fetchall(); assert len(m) == 1 and m[0]["heading"] == "Evals" and m[0]["passage"].endswith("- deeper")
+        assert c.execute("SELECT count(*) n FROM works").fetchone()["n"] == 1
 
 def test_hand_made_note_creates_item(vault):
     (vault / "library/articles/Mine.md").write_text("---\nurl: https://z.org/a\n---\nhi"); sync.sync_all(db.tx)
@@ -84,7 +84,7 @@ def test_web(vault, monkeypatch):
     monkeypatch.setenv("KB_NO_BACKGROUND", "1"); monkeypatch.setattr(config, "ALLOWED_HOSTS", ("testserver",))
     monkeypatch.setattr(llm, "embed", lambda t, query=False: [[1.0, 0.0] for _ in t])
     with db.tx() as c: i, _ = W.add(c, "https://a.org/1", "<b>One</b>"); T.assign(c, "work", i, ["ai/evals"], "suggested"); A.set_for(c, i, ["Ann Lee"]); a = c.execute("SELECT id FROM creators").fetchone()["id"]
-    (vault / "blogs/post.md").write_text("walrus"); sync.sync_all(db.tx); sync.embed_pending(db.tx)
+    (vault / "library/blogs/post.md").write_text("walrus"); sync.sync_all(db.tx); sync.embed_pending(db.tx)
     H = {"origin": "http://testserver"}
     with TestClient(app) as t:
         assert "&lt;b&gt;One" in t.get("/inbox").text and t.post("/triage", data={"id": i, "act": "keep"}).status_code == 403

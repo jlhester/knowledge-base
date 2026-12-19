@@ -6,7 +6,7 @@ import httpx
 from . import authors, config, fetch, llm, sync, topics, vault as v
 
 log = logging.getLogger("kb.works")
-STATUSES = ("inbox", "to-read", "reading", "read", "dropped", "set-aside", "mentioned")
+STATUSES = ("inbox", "to-read", "reading", "read", "dropped", "set-aside")
 NOT_ARTICLES = [(r"(^|\.)(mail|calendar|meet|photos|accounts?)\.google\.com$|(^|\.)proton\.(me|com)$", "mail, calendar or photos"),
     (r"^docs\.google\.com$|airtable\.com$|^forms\.", "private document or form"), (r"^(www\.)?google\.com$", "search"),
     (r"doordash\.com$|amazon\.com$", "shopping or events"), (r"seriouseats|^cooking\.", "recipe"),
@@ -30,11 +30,9 @@ def slug(t):
     t = re.sub(r'[\\/:*?"<>|#^\[\]%]+', " ", t); return re.sub(r"\s+", " ", t).strip(" .")[:110].strip() or "Untitled"
 
 def add(c, url, title="", status="inbox", triage=False):
-    """Returns (id, whether it's new). A link so far only seen in class notes moves into the queue."""
+    """Returns (id, whether it's new)."""
     u = fetch.canonical(url); r = c.execute("SELECT id, status FROM works WHERE url = %s", (u,)).fetchone()
-    if r:
-        if r["status"] == "mentioned": c.execute("UPDATE works SET status = %s, processed_at = NULL WHERE id = %s", (status, r["id"])); return r["id"], True
-        return r["id"], False
+    if r: return r["id"], False
     why = not_article(u) if triage else None
     r = c.execute("INSERT INTO works(kind, title, url, status, problem) VALUES (%s,%s,%s,%s,%s) RETURNING id",
         ("video" if "youtube.com/watch" in u else "article", title or u, u, "set-aside" if why else status, why)).fetchone()
@@ -70,7 +68,7 @@ def process(tx, wid):
         except httpx.TransportError: raise  # model unavailable: leave the item queued
         except Exception as e: p.problem = f"summary failed: {type(e).__name__}"
     title = d["title"] if d and p.untitled and d["title"] else p.title
-    if p.title == p.url and w["title"] != w["url"]: title = w["title"]
+    if " " in w["title"].strip() and not p.text: title = w["title"]  # a blocked page's title is often a placeholder
     pub = prec = None
     try: pub, prec = date.fromisoformat(p.date), "day"
     except ValueError:
@@ -86,7 +84,8 @@ def process(tx, wid):
             authors.set_for(c, wid, names)
             if org: c.execute("UPDATE creators SET kind = 'organization' FROM work_creators WHERE creator_id = id AND work_id = %s", (wid,))
         if d:
-            c.execute("DELETE FROM work_topics WHERE work_id = %s AND state = 'suggested'", (wid,)); topics.assign(c, "work", wid, d["topics"], "suggested")
+            c.execute("DELETE FROM work_topics WHERE work_id = %s AND state = 'suggested'", (wid,)); state = c.execute("SELECT CASE WHEN status = 'inbox' THEN 'suggested' ELSE 'accepted' END s FROM works WHERE id = %s", (wid,)).fetchone()["s"]
+            topics.assign(c, "work", wid, d["topics"], state)
         sync.index_work(c, wid)
     return p.problem or "ok"
 

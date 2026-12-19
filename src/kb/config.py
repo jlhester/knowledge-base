@@ -7,8 +7,6 @@ FILE = Path(os.environ.get("KB_CONFIG", ROOT / "kb.toml"))
 _c = tomllib.loads(FILE.read_text()) if FILE.exists() else {}
 
 VAULT = Path(os.environ.get("KB_VAULT") or _c.get("vault", "~/vault")).expanduser()
-FOLDERS = tuple(_c.get("folders", ["library", "blogs", "classes"]))
-FILES = tuple(_c.get("files", []))
 SET_ASIDE = {k: tuple(x) for k, x in _c.get("set_aside", {}).items()}
 HOST = _c.get("host", "127.0.0.1"); PORT = _c.get("port", 8110)
 ALLOWED_HOSTS = tuple(_c.get("allowed_hosts", [])) + ("127.0.0.1", "localhost")

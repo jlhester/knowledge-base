@@ -1,25 +1,17 @@
-"""One-way copy of the vault into Postgres. Nothing here ever writes to the vault."""
+"""One-way copy of the vault's library/ folder into Postgres. Nothing here ever writes to the vault."""
 import hashlib, logging, re
-from . import config, fetch, llm, vault as v
+from . import fetch, llm, vault as v
 
 log = logging.getLogger("kb.sync")
-DIRS, FILES = config.FOLDERS, config.FILES
-SKIP = ("library/templates/", "library/topics/", "library/authors/")
+KINDS = {"articles": "article", "books": "book", "ideas": "idea", "blogs": "blog", "projects": "project"}
 URL = re.compile(r"https?://[^\s)>\]\"']+")
 
-def indexed(rel): return rel.endswith(".md") and not any(x.startswith(".") for x in rel.split("/")) and (rel in FILES or rel.split("/")[0] in DIRS and not rel.startswith(SKIP))
+def indexed(rel): return rel.startswith("library/") and rel.endswith(".md") and not any(x.startswith(".") for x in rel.split("/"))
+def kind_of(rel): return KINDS.get(rel.split("/")[1], "note")
 
 def paths():
-    for d in DIRS:
-        for p in (v.VAULT / d).rglob("*.md"):
-            if p.is_file() and not p.is_symlink() and indexed(r := p.relative_to(v.VAULT).as_posix()): yield r
-    for f in FILES:
-        if (v.VAULT / f).is_file(): yield f
-
-def kind_of(rel):
-    for pre, k in (("library/articles/", "article"), ("library/books/", "book"), ("library/ideas/", "idea"), ("library/projects/", "project"), ("blogs/", "blog"), ("classes/", "class")):
-        if rel.startswith(pre): return k
-    return "note"
+    for p in v.lib().rglob("*.md"):
+        if p.is_file() and not p.is_symlink() and indexed(r := p.relative_to(v.VAULT).as_posix()): yield r
 
 def sections(body):
     """(heading, text) pieces of up to about 1500 characters, split between lines."""
@@ -34,17 +26,16 @@ def sections(body):
         for i in range(0, max(1, len(line)), 3000): buf.append(line[i:i + 3000])
     flush(); return out
 
-def find_mentions(body):
-    """(url, link text, heading, passage). A link on a line of its own owns the notes beneath it."""
+def find_links(body):
+    """(url, heading, passage) for each link. The passage is its line and anything nested beneath it."""
     head, lines, out = "", body.splitlines(), []
-    solo = lambda l: re.match(r"(\*\*)?(\[[^\]]+\]\(https?://|https?://\S+\s*$)", l)
+    indent = lambda l: len(l.expandtabs(4)) - len(l.expandtabs(4).lstrip())
     for i, l in enumerate(lines):
         if m := re.match(r"#{1,6} (.+)", l): head = m[1].strip()
         for m in URL.finditer(l):
-            url = m[0].rstrip(".,;"); label = re.search(r"\[([^\]]+)\]\($", l[:m.start()]); j = i + 1
-            if solo(l):
-                while j < len(lines) and not re.match(r"#{1,6} ", lines[j]) and not solo(lines[j]): j += 1
-            out.append((url, label[1] if label else "", head, "\n".join(lines[i:j]).strip()[:4000]))
+            j = i + 1
+            while j < len(lines) and lines[j].strip() and indent(lines[j]) > indent(l): j += 1
+            out.append((m[0].rstrip(".,;"), head, "\n".join(lines[i:j]).strip()[:4000]))
     return out
 
 def work_for(c, rel, pr, title):
@@ -76,14 +67,8 @@ def sync_note(c, rel, force=False):
     else: nid = c.execute("INSERT INTO notes(path, kind, title, work_id, body, content_hash) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id", (rel, kind, title, wid, body, h)).fetchone()["id"]
     c.execute("DELETE FROM chunks WHERE note_id = %s", (nid,)); c.execute("DELETE FROM mentions WHERE note_id = %s", (nid,)); c.execute("DELETE FROM links WHERE from_note = %s AND origin = 'wikilink'", (nid,))
     for i, (hd, t) in enumerate(sections(body)): c.execute("INSERT INTO chunks(note_id, position, heading, text, origin) VALUES (%s,%s,%s,%s,'mine')", (nid, i, hd, t))
-    if kind != "note":
-        for i, (url, label, hd, passage) in enumerate(find_mentions(body)):
-            u = fetch.canonical(url)
-            r = c.execute("SELECT id FROM works WHERE url = %s", (u,)).fetchone()
-            if not r:
-                name = label if len(label) > 6 else u
-                r = c.execute("INSERT INTO works(title, url, status, processed_at) VALUES (%s, %s, 'mentioned', now()) RETURNING id", (name, u)).fetchone()
-            if r["id"] != wid: c.execute("INSERT INTO mentions VALUES (%s,%s,%s,%s,%s)", (r["id"], nid, i, hd, passage))
+    for i, (url, hd, passage) in enumerate(find_links(body)):
+        c.execute("INSERT INTO mentions(work_id, note_id, position, heading, passage) SELECT id, %s, %s, %s, %s FROM works WHERE url = %s AND id IS DISTINCT FROM %s", (nid, i, hd, passage, fetch.canonical(url), wid))
     for t in {m.split("/")[-1].strip() for m in re.findall(r"\[\[([^\]|#]+)", body)}:
         c.execute("INSERT INTO links(from_note, to_note, origin) SELECT %s, id, 'wikilink' FROM notes WHERE title = %s AND id <> %s LIMIT 1 ON CONFLICT DO NOTHING", (nid, t, nid))
     return True

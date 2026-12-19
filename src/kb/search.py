@@ -27,6 +27,7 @@ def search(c, q, topic=None, status=None, kind=None, origin=None, limit=20):
         FROM chunks c LEFT JOIN notes n ON n.id = c.note_id LEFT JOIN works w ON w.id = coalesce(c.work_id, n.work_id) WHERE c.id = ANY(%s)""", (top,))}
     out, per = [], {}
     for i in top:  # at most two passages from the same item
-        r = rows[i]; k = r["work_id"] and ("w", r["work_id"]) or ("n", r["note_id"])
+        r = rows[i]
+        k = r["work_id"] and ("w", r["work_id"]) or ("n", r["note_id"])
         if per.get(k, 0) < 2: per[k] = per.get(k, 0) + 1; out.append(r | {"score": score[i]})
     return out[:limit]

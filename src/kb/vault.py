@@ -1,4 +1,4 @@
-"""Reading and writing vault notes. Only library/ and blogs/ are ever written."""
+"""Reading and writing notes. Only library/ inside the vault is ever touched."""
 import json, os, re, tempfile
 from pathlib import Path
 import yaml
@@ -43,17 +43,10 @@ def set_list(text, key, items):
 
 def write(path, text):
     path = Path(path).resolve()
-    if not any(path.is_relative_to((VAULT / d).resolve()) for d in ("library", "blogs")):
-        raise PermissionError(f"refusing to write outside library/ and blogs/: {path}")
+    if not path.is_relative_to(lib().resolve()):
+        raise PermissionError(f"refusing to write outside library/: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".kb-")
     with os.fdopen(fd, "w") as f: f.write(text)
     os.chmod(tmp, path.stat().st_mode & 0o777 if path.exists() else 0o644)
     os.replace(tmp, path)
-
-def items():
-    """Notes that can carry topics."""
-    for d in ("library", "blogs"):
-        for p in sorted((VAULT / d).rglob("*.md")):
-            if (lib() / "templates") in p.parents or (lib() / "topics") in p.parents: continue
-            if split(p.read_text())[0] is not None: yield p

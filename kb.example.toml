@@ -1,9 +1,5 @@
 # Copy to kb.toml and edit. kb.toml is ignored by git.
-vault = "~/vault"                          # your Obsidian vault; the folder name must match the vault's name in Obsidian
-
-# Only these are ever read. Paths are relative to the vault.
-folders = ["library", "blogs", "classes"]
-files = []                                 # single notes, such as "Project ideas.md"
+vault = "~/vault"                          # your Obsidian vault; the folder name must match the vault's name in Obsidian. Only library/ inside it is used
 
 # The web page has no login. Use 127.0.0.1, or the address of a private network such as a tailnet. Never a public one.
 host = "127.0.0.1"

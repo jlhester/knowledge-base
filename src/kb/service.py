@@ -10,14 +10,16 @@ from .db import tx
 log = logging.getLogger("kb.service"); stop = threading.Event()
 DB = ROOT / "backups/db"
 
+_syncing = threading.Lock()
+
 def run_sync(force=False):
-    n, gone = sync.sync_all(tx, force); e = sync.embed_pending(tx)
+    with _syncing:
+        n, gone = sync.sync_all(tx, force); e = sync.embed_pending(tx)
     if n or gone or e: log.info("synced %d notes, %d gone, %d passages embedded", n, gone, e)
     return n, gone, e
 
 def watcher():
-    dirs = {v.VAULT / d for d in sync.DIRS} | {(v.VAULT / f).parent for f in sync.FILES}; dirs = [d for d in dirs if d.is_dir()]
-    for ch in watch(*dirs, recursive=True, stop_event=stop, debounce=3000, step=500, yield_on_timeout=True, rust_timeout=600_000):
+    for ch in watch(v.lib(), recursive=True, stop_event=stop, debounce=3000, step=500, yield_on_timeout=True, rust_timeout=600_000):
         if ch and not any(sync.indexed(os.path.relpath(p, v.VAULT)) for _, p in ch): continue
         run_sync()  # unchanged notes are skipped by hash; also runs on the 10-minute timeout
 

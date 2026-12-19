@@ -142,7 +142,7 @@ def topic(req, c, form):
     p = req.path_params["path"]; t = c.execute("SELECT * FROM topics WHERE path = %s", (p,)).fetchone()
     if not t: raise T.TopicError(f"no topic '{p}'")
     a = dict(topic=p); fam = T.family(c, p)
-    ws = c.execute(CARD + f"WHERE w.status NOT IN ('dropped','set-aside','inbox') AND EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND x.state = 'accepted' AND {UNDER}) ORDER BY array_position(ARRAY['reading','to-read','read','mentioned'], w.status), priority NULLS LAST, title", a).fetchall()
+    ws = c.execute(CARD + f"WHERE w.status NOT IN ('dropped','set-aside','inbox') AND EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND x.state = 'accepted' AND {UNDER}) ORDER BY array_position(ARRAY['reading','to-read','read'], w.status), priority NULLS LAST, title", a).fetchall()
     ns = c.execute(f"SELECT DISTINCT n.* FROM notes n JOIN note_topics x ON x.note_id = n.id JOIN topics t ON t.id = x.topic_id WHERE n.deleted_at IS NULL AND x.state = 'accepted' AND {UNDER} ORDER BY n.title", a).fetchall()
     return "topic.html", dict(t=t, fam=fam[1:], works=ws, notes=ns, others=[x for x in all_topics(c) if x != p and not x.startswith(p + "/")],
         waiting=c.execute(f"SELECT count(*) n FROM works w WHERE status = 'inbox' AND EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER})", a).fetchone()["n"])

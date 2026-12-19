@@ -21,10 +21,10 @@ Obsidian vault ──(one-way sync)──▶ Postgres + pgvector ◀── web p
    bookmarks and links ──▶ fetch ──▶ local model (Ollama)
 ```
 
-- **The sync never edits the vault.** It reads only the folders you list, and skips the rest of the vault.
-- **Notes connect by number.** A note has a `kb: 142` [property](https://obsidian.md/help/properties), so you can rename it or move it between indexed folders.
+- **The tool only uses `library/`.** It never reads or writes anything else in the vault, and the sync never edits your notes.
+- **Notes connect by number.** A note has a `kb: 142` [property](https://obsidian.md/help/properties), so you can rename it or move it within `library/`.
 - **Article text is not saved.** Pages are fetched without logins, summarized, then discarded.
-- **Links in your notes count.** Paste an article link into a class note and that passage shows up on the article's page.
+- **Links in your notes count.** If a library note links to another saved item, that passage shows up on the item's page.
 
 ## What you can do
 
@@ -42,7 +42,7 @@ You need Linux or macOS, Docker, [uv](https://docs.astral.sh/uv/), Python 3.12 o
 
 ```sh
 cp .env.example .env                # set a database password
-cp kb.example.toml kb.toml          # set your vault and the folders to index
+cp kb.example.toml kb.toml          # set where your vault is
 docker compose up -d --wait
 ollama pull qwen3:8b
 ollama pull qwen3-embedding:0.6b

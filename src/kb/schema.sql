@@ -5,13 +5,13 @@ CREATE TABLE IF NOT EXISTS works (
   kind text NOT NULL DEFAULT 'article' CHECK (kind IN ('article','video','book')),
   title text NOT NULL, subtitle text, url text UNIQUE, isbn text UNIQUE, publisher text,
   published date, published_precision text CHECK (published_precision IN ('day','year')), minutes int,
-  status text NOT NULL DEFAULT 'inbox' CHECK (status IN ('inbox','to-read','reading','read','dropped','set-aside','mentioned')),
+  status text NOT NULL DEFAULT 'inbox' CHECK (status IN ('inbox','to-read','reading','read','dropped','set-aside')),
   priority int CHECK (priority BETWEEN 1 AND 3), rating int CHECK (rating BETWEEN 1 AND 5),
   added date NOT NULL DEFAULT current_date, started date, finished date, decided_at timestamptz,
   summary text, summary_source text, search_terms text[] NOT NULL DEFAULT '{}',
   scores jsonb, proposed_topic text, problem text, processed_at timestamptz);
 CREATE INDEX IF NOT EXISTS works_status ON works(status);
--- Your files. A copy of the vault, apart from topics and status on ideas and drafts.
+-- Your files. A copy of the vault's library/ folder, apart from topics and status on ideas and drafts.
 CREATE TABLE IF NOT EXISTS notes (
   id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   path text UNIQUE NOT NULL, kind text NOT NULL, title text NOT NULL, status text,
