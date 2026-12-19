@@ -31,7 +31,7 @@ def move(c, old, new):
     for t in fam:
         target = new + t["path"][len(old):]
         to = ensure(c, target); c.execute("UPDATE topics SET definition = %s WHERE id = %s AND definition = ''", (t["definition"], to))
-        for tab, col in (("work_topics", "work_id"), ("note_topics", "note_id")):
+        for tab, col in (("work_topics", "work_id"), ("note_topics", "note_id"), ("org_topics", "org_id"), ("source_topics", "source_id")):
             c.execute(f"INSERT INTO {tab} SELECT {col}, %s, state FROM {tab} WHERE topic_id = %s ON CONFLICT ({col}, topic_id) DO UPDATE SET state = least({tab}.state, excluded.state)", (to, t["id"]))
     remove(c, old, True)
 
@@ -42,7 +42,7 @@ def remove(c, path, with_subtopics=False):
     for t in reversed(fam): c.execute("DELETE FROM topics WHERE id = %s", (t["id"],))
 
 def assign(c, what, id_, paths, state="accepted"):
-    """Add topics to a 'work' or 'note'. Accepting always wins over suggesting."""
+    """Add topics to a 'work', 'note', 'org' or 'source'. Accepting always wins over suggesting."""
     for p in paths:
         r = c.execute("SELECT id FROM topics WHERE path = %s", (p,)).fetchone()
         if not r: raise TopicError(f"no topic '{p}'")

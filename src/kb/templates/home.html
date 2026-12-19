@@ -21,7 +21,7 @@ const end=()=>{if(!d)return;const x=d;d=null;x.classList.remove('drag');if(order
 Q.addEventListener('pointerup',end);Q.addEventListener('pointercancel',end)})()</script>
 {% else %}<form method="post" action="/add" class="row"><input name="url" type="url" required placeholder="Paste a link to save in To be read" aria-label="Link to save in To be read" class="grow"><button>Save</button></form>
 <form class="row" style="margin-top:10px">{{tsel(topics, topic)}}{{kindsel(kind)}}{{sortsel(sort, "My order")}}<button>Filter</button></form>
-{% if due %}<div class="row" style="margin-top:1.6em"><h2 class="grow" style="margin:0">Due soon</h2><a class="btn" href="/actions">All actions</a></div>{% for a in due %}{{action(a, '/')}}{% endfor %}{% endif %}
+{% if due %}<div class="row" style="margin-top:1.6em"><h2 class="grow" style="margin:0">Due soon</h2><a class="btn" href="/actions">All actions</a></div>{% for a in due %}{{action(a, '/', True, orgs)}}{% endfor %}{% endif %}
 {% if reading %}<h2>Reading now</h2>{% for w in reading %}{{item(w)}}{% endfor %}{% endif %}
 <div class="row" style="margin-top:1.6em"><h2 class="grow" style="margin:0">Up next</h2><a class="btn" href="/to-read">Add</a><a class="btn" href="{{here_url}}">Edit list</a></div>{% for w in next %}{{item(w)}}{% else %}<p class="mut">Nothing here yet. Pick something from <a href="/to-read">To be read</a>.</p>{% endfor %}
 {% if done %}<div class="row" style="margin-top:1.6em"><h2 class="grow" style="margin:0">Recently finished</h2><a class="btn" href="/finished">See all</a></div>{% for w in done %}{{item(w)}}{% endfor %}{% endif %}{% endif %}{% endblock %}

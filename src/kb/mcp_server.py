@@ -2,7 +2,7 @@
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from . import actions as A, topics as T
+from . import actions as A, topics as T, tracked as P
 from .db import tx
 from .search import search
 
@@ -50,6 +50,12 @@ def list_items(status: str | None = None, topic: str | None = None, author: str 
 def list_actions(closed: bool = False) -> list[dict]:
     """Things the owner means to do, such as applications and projects, soonest deadline first. closed: the ones done or decided against."""
     with tx() as c: return [dict(what=a["what"], type=a["kind"], status=a["status"], note=a["note"], due=a["due"] and str(a["due"]), item_id=a["work_id"], item=a["title"], url=a["url"]) for a in A.listed(c, closed=closed)]
+
+@server.tool(annotations=READ)
+def list_tracked(kind: str = "organizations") -> list[dict]:
+    """Organizations the owner is interested in, or sources they follow such as blogs and podcasts. kind: organizations or sources."""
+    what = "source" if kind == "sources" else "org"
+    with tx() as c: return [dict(id=p["id"], name=p["name"], url=p["url"], note=p["note"], topics=[t["path"] for t in p["topics"] or []]) | (dict(type=p["kind"], organization=p["org"]) if what == "source" else {}) for p in P.listed(c, what)]
 
 @server.tool(annotations=READ)
 def list_topics() -> list[dict]:

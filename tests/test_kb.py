@@ -13,7 +13,7 @@ def vault(tmp_path, monkeypatch, testdb):
     monkeypatch.setattr(v, "VAULT", tmp_path)
     for d in ("library/articles", "library/books", "library/ideas", "library/blogs", "Private"): (tmp_path / d).mkdir(parents=True)
     with db.tx() as c:
-        for t in ("actions", "works", "notes", "creators", "topics"): c.execute(f"TRUNCATE {t} CASCADE")
+        for t in ("actions", "sources", "organizations", "works", "notes", "creators", "topics"): c.execute(f"TRUNCATE {t} CASCADE")
         for p, d in (("ai", ""), ("ai/evals", "tests"), ("ai/control", ""), ("safety", ""), ("safety/evals", ""), ("search", "")): T.ensure(c, p, d)
     return tmp_path
 
@@ -352,3 +352,33 @@ def test_action_notes_and_deciding_against(vault, monkeypatch):
     with db.tx() as c: assert len(X.listed(c, closed=True)) == 2 and X.listed(c) == []
     assert post(f"/action/{a}", act="todo") == 303 and row(a)["note"] == "Can't relocate" and row(a)["closed"] is None
     assert post(f"/action/{a}", act="save", what="Residency", kind="apply", due="", status="todo", note="") == 303 and row(a)["note"] is None
+
+def test_organizations_and_sources(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import actions as X, tracked as P, web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    def post(u, **k): r = t.post(u, data=k, headers={"origin": "http://localhost"}, follow_redirects=False); return r.headers["location"] if r.status_code == 303 else r.status_code
+    def q(s, *a):
+        with db.tx() as c: return c.execute(s, a).fetchall()
+    o = post("/organizations", name=" Lab  One ", url="https://www.lab.org/?utm_source=x", note="small team"); assert o.startswith("/organization/"); oid = int(o.split("/")[-1])
+    assert post("/organizations", name="No site") != 400 and post("/organizations", name=" ") == 400 and post("/organizations", name="Again", url="http://lab.org") == 400 and post("/organizations", name="x", url="javascript:alert(1)") == 400
+    s = post("/sources", name="Lab blog", url="https://blog.other.com/lab/", kind="", org=oid); solo = post("/sources", name="Some Channel", url="https://www.youtube.com/c/Some"); assert s.startswith("/source/") and solo.startswith("/source/")
+    assert [(r["kind"], r["org_id"]) for r in q("SELECT kind, org_id FROM sources ORDER BY id")] == [("blog", oid), ("youtube", None)] and post("/sources", name="No link") == 400 and post("/sources", name="x", url="https://x.org", org=99999) == 400
+    with db.tx() as c:
+        ids = [W.add(c, u, n, st)[0] for u, n, st in (("https://lab.org/a", "On site", "read"), ("https://sub.lab.org/b", "On subdomain", "to-read"), ("https://blog.other.com/lab/post", "On blog", "inbox"), ("https://blog.other.com/label", "Elsewhere", "inbox"), ("https://notlab.org/c", "Lookalike", "inbox"), ("https://lab.org/z", "Dropped one", "dropped"), ("https://www.youtube.com/watch?v=abc", "By the channel", "to-read"))]
+        cr = c.execute("INSERT INTO creators(name) VALUES ('some channel') RETURNING id").fetchone()["id"]; c.execute("INSERT INTO work_creators VALUES (%s, %s, 0)", (ids[-1], cr))
+    h = t.get(o).text; assert all(f">{x}</a>" in h for x in ("On site", "On subdomain", "On blog", "Lab blog")) and not any(f">{x}</a>" in h for x in ("Elsewhere", "Lookalike", "Dropped one", "By the channel")) and "3 saved, 1 read" in h
+    h = t.get(s).text; assert ">On blog</a>" in h and ">On site</a>" not in h and ">Lab One</a>" in h and ">By the channel</a>" in t.get(solo).text
+    assert post(s, set_topics="1", topic=["ai/evals"]) == s and post(o, set_topics="1", topic=["search"], newtopic="labs") == o
+    assert ">Lab blog</a>" in t.get("/sources?topic=ai").text and ">Some Channel</a>" not in t.get("/sources?topic=ai").text and ">Some Channel</a>" in t.get("/sources?kind=youtube").text and ">Lab One</a>" in t.get("/topic/labs").text
+    with db.tx() as c: T.move(c, "ai/evals", "safety/evals")
+    assert ">Lab blog</a>" in t.get("/topic/safety/evals").text
+    assert post(o, name="Lab Two", url="https://lab.org", note="") == o and q("SELECT note FROM organizations WHERE id = %s", oid)[0]["note"] is None and ">search</a>" in t.get(o).text
+    assert post("/actions", what="Apply there", kind="apply", org=oid, back=o) == o and "<b>Apply there</b>" in t.get(o).text and ">Lab Two</a>" in t.get("/actions").text and post("/actions", what="x", kind="apply", org=99999) == 400
+    a = q("SELECT id FROM actions")[0]["id"]; save = dict(act="save", what="Apply there", kind="apply", due="", status="todo")
+    assert post(f"/action/{a}", **save) == "/actions" and q("SELECT org_id FROM actions")[0]["org_id"] == oid and post(f"/action/{a}", org="", **save) == "/actions" and q("SELECT org_id FROM actions")[0]["org_id"] is None and post(f"/action/{a}", org=oid, **save) == "/actions"
+    with db.tx() as c: home, art = W.add(c, "https://npo.org/", "Home | The NPO", triage=True)[0], W.add(c, "https://npo.org/p/a-post", "A post")[0]
+    st = lambda i: q("SELECT status FROM works WHERE id = %s", i)[0]["status"]
+    assert st(home) == "set-aside" and post("/tag", id=[home], picktopic="track:org", back="/inbox") == "/inbox" and st(home) == "dropped" and ">The NPO</a>" in t.get("/organizations").text
+    assert post("/tag", id=[art], picktopic="track:org") == 400 and st(art) == "inbox" and post("/tag", id=[home], picktopic="track:nap") == 400 and post("/tag", id=[home], picktopic="track:org") == "/" and len(q("SELECT 1 FROM organizations WHERE name = 'The NPO'")) == 1
+    assert post(o, act="delete") == "/organizations" and t.get(o).status_code == 400 and q("SELECT org_id FROM sources WHERE name = 'Lab blog'")[0]["org_id"] is None and q("SELECT org_id FROM actions")[0]["org_id"] is None and st(ids[0]) == "read"

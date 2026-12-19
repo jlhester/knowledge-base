@@ -53,9 +53,10 @@ def backup():
         rows = c.execute("""SELECT w.*, (SELECT array_agg(name ORDER BY position) FROM work_creators JOIN creators ON id = creator_id WHERE work_id = w.id) authors,
             (SELECT array_agg(path || CASE state WHEN 'suggested' THEN ' (suggested)' ELSE '' END) FROM work_topics JOIN topics ON id = topic_id WHERE work_id = w.id) topics FROM works w ORDER BY id""").fetchall()
         notes = c.execute("SELECT n.id, n.path, n.status, array_agg(t.path) topics FROM notes n JOIN note_topics ON note_id = n.id JOIN topics t ON t.id = topic_id GROUP BY n.id").fetchall()
+        orgs, srcs = (c.execute(f"SELECT p.*, (SELECT array_agg(path) FROM {w}_topics JOIN topics ON id = topic_id WHERE {w}_id = p.id) topics FROM {t} p ORDER BY id").fetchall() for w, t in (("org", "organizations"), ("source", "sources")))
         acts = c.execute("SELECT * FROM actions ORDER BY id").fetchall()
         tops = c.execute("SELECT path, definition FROM topics ORDER BY position").fetchall(); al = c.execute("SELECT name, alias FROM creator_aliases JOIN creators ON id = creator_id").fetchall()
-    with gzip.open(DB / f"{d}.json.gz", "wt") as f: json.dump(dict(actions=acts, works=rows, note_topics=notes, topics=tops, aliases=al), f, default=str, ensure_ascii=False, indent=1)
+    with gzip.open(DB / f"{d}.json.gz", "wt") as f: json.dump(dict(actions=acts, organizations=orgs, sources=srcs, works=rows, note_topics=notes, topics=tops, aliases=al), f, default=str, ensure_ascii=False, indent=1)
     for suf in (".dump", ".json.gz"):
         for old in sorted(DB.glob("*" + suf))[:-14]: old.unlink()
     return DB / f"{d}.dump"

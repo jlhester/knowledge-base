@@ -10,7 +10,7 @@ from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 from starlette.templating import Jinja2Templates
 from markupsafe import Markup, escape
-from . import actions as A, authors, config, service, sync, topics as T, works as W
+from . import actions as A, authors, config, service, sync, topics as T, tracked as P, works as W
 from .db import tx
 from .search import search as run_search
 
@@ -29,7 +29,7 @@ def tree(topics):
         if rest: subs.append((p, rest.replace("/", " › ")))
     return list(out.items())
 tpl.env.filters["tree"] = tree; tpl.env.filters["zip"] = zip
-tpl.env.globals["kinds"] = W.KINDS; tpl.env.globals["action_kinds"] = A.KINDS; tpl.env.globals["action_states"] = A.STATUSES
+tpl.env.globals["kinds"] = W.KINDS; tpl.env.globals["action_kinds"] = A.KINDS; tpl.env.globals["action_states"] = A.STATUSES; tpl.env.globals["source_kinds"] = P.KINDS
 tpl.env.globals["sorts"] = {k: n for k, (n, _) in SORTS.items()}
 tpl.env.filters["q"] = lambda s: quote(s, safe="/")
 def cite(text):
@@ -64,7 +64,9 @@ def page(fn):
             name, ctx = r
             def inbox():
                 with tx() as c: return c.execute("SELECT count(*) FILTER (WHERE status = 'inbox') n, count(*) FILTER (WHERE status = 'to-read' AND position IS NULL) tbr, (SELECT count(*) FROM actions WHERE status IN ('todo','doing')) acts, count(*) FILTER (WHERE status IN ('inbox','to-read','reading') AND processed_at IS NULL AND kind <> 'book') waiting FROM works").fetchone()
-            return tpl.TemplateResponse(req, name, ctx | {"counts": await run_in_threadpool(inbox), "here": req.url.path})
+            def org_names():
+                with tx() as c: return c.execute("SELECT id, name FROM organizations ORDER BY lower(name)").fetchall()
+            return tpl.TemplateResponse(req, name, ctx | {"counts": await run_in_threadpool(inbox), "orgs": await run_in_threadpool(org_names), "here": req.url.path})
         return r
     return run
 
@@ -166,7 +168,7 @@ def note(req, c, form):
 
 @page
 def topic_list(req, c, form):
-    n = {r["id"]: r["n"] for r in c.execute("SELECT p.id, count(DISTINCT x.k) n FROM topics p JOIN topics t ON t.path = p.path OR starts_with(t.path, p.path || '/') JOIN (SELECT topic_id, 'w' || work_id k FROM work_topics JOIN works ON works.id = work_id WHERE state = 'accepted' AND status <> 'dropped' UNION ALL SELECT topic_id, 'n' || note_id FROM note_topics WHERE state = 'accepted') x ON x.topic_id = t.id GROUP BY p.id")}
+    n = {r["id"]: r["n"] for r in c.execute("SELECT p.id, count(DISTINCT x.k) n FROM topics p JOIN topics t ON t.path = p.path OR starts_with(t.path, p.path || '/') JOIN (SELECT topic_id, 'w' || work_id k FROM work_topics JOIN works ON works.id = work_id WHERE state = 'accepted' AND status <> 'dropped' UNION ALL SELECT topic_id, 'n' || note_id FROM note_topics WHERE state = 'accepted' UNION ALL SELECT topic_id, 'o' || org_id FROM org_topics UNION ALL SELECT topic_id, 's' || source_id FROM source_topics) x ON x.topic_id = t.id GROUP BY p.id")}
     return "topics.html", dict(topics=T.ordered(c), n=n)
 
 @page
@@ -176,6 +178,11 @@ def tag(req, c, form):
         ids = [int(x) for x in form.getlist("id")]
         if not ids: raise ValueError("select at least one item first")
         A.add_for_items(c, ids, form["picktopic"].partition(":")[2]); return back(form)
+    if str(form.get("picktopic")).startswith("track:"):
+        ids = [int(x) for x in form.getlist("id")]; what = form["picktopic"].partition(":")[2]
+        if not ids: raise ValueError("select at least one item first")
+        if what not in P.TABLE: raise ValueError("nothing to do")
+        P.from_items(c, ids, what); return back(form)
     p = T.tidy(str(form.get("newtopic") or form.get("picktopic") or "")); ids = [int(x) for x in form.getlist("id")]
     if not p: raise ValueError("type a topic name first")
     if not ids and not form.get("note"): raise ValueError("select at least one item first")
@@ -186,7 +193,7 @@ def tag(req, c, form):
 
 @page
 def action_list(req, c, form):
-    if form is not None: A.add(c, form.get("what", ""), form.get("kind", ""), form.get("due", ""), int(form["work"]) if form.get("work") else None, form.get("note", "")); return back(form, "/actions")
+    if form is not None: A.add(c, form.get("what", ""), form.get("kind", ""), form.get("due", ""), int(form["work"]) if form.get("work") else None, form.get("note", ""), P.get(c, "org", int(form["org"]))["id"] if form.get("org") else None); return back(form, "/actions")
     g = req.query_params; kind = g.get("kind") if g.get("kind") in A.KINDS else None; closed = g.get("show") if g.get("show") in ("done", "dropped") else None
     return "actions.html", dict(rows=A.listed(c, kind, closed), kind=kind, closed=closed, url="/actions?" + urlencode({k: x for k, x in dict(kind=kind, show=closed).items() if x}))
 
@@ -194,9 +201,34 @@ def action_list(req, c, form):
 def action_save(req, c, form):
     i = req.path_params["id"]; act = form.get("act")
     if act == "delete": A.delete(c, i)
-    elif act == "save": A.edit(c, i, form.get("what", ""), form.get("kind", ""), form.get("due", ""), form.get("note", "")); A.set_status(c, i, str(form.get("status")))
+    elif act == "save":
+        A.edit(c, i, form.get("what", ""), form.get("kind", ""), form.get("due", ""), form.get("note", "")); A.set_status(c, i, str(form.get("status")))
+        if "org" in form: A.set_org(c, i, int(form["org"]) if form["org"] else None)
     else: A.set_status(c, i, str(act), form.get("note") if act == "dropped" else None)
     return back(form, "/actions")
+
+def what_of(req): return "org" if req.url.path.startswith("/organization") else "source"
+
+@page
+def place_list(req, c, form):
+    what = what_of(req); base = "/" + P.TABLE[what]
+    if form is not None: return RedirectResponse(f"/{P.NOUN[what]}/{P.save(c, what, form)}", 303)
+    g = req.query_params; topic, kind = g.get("topic") or None, g.get("kind") if g.get("kind") in P.KINDS else None
+    return "places.html", dict(what=what, base=base, rows=P.listed(c, what, topic, kind), topic=topic, kind=kind, topics=all_topics(c))
+
+@page
+def place(req, c, form):
+    what = what_of(req); i = req.path_params["id"]; p = P.get(c, what, i); here = f"/{P.NOUN[what]}/{i}"
+    if form is not None:
+        if form.get("act") == "delete": P.delete(c, what, i); return RedirectResponse("/" + P.TABLE[what], 303)
+        if "set_topics" in form: T.replace(c, what, i, picked(c, form))
+        else: P.save(c, what, form, i)
+        return RedirectResponse(here, 303)
+    subs = P.listed(c, "source", org=i) if what == "org" else []
+    ws = c.execute(CARD + "WHERE w.id = ANY(%s) ORDER BY array_position(ARRAY['reading','to-read','inbox','saved','read'], w.status), w.published DESC NULLS LAST, w.id", (P.items(c, [p, *subs]),)).fetchall()
+    tops = c.execute(f"SELECT path, state FROM {what}_topics JOIN topics ON id = topic_id WHERE {what}_id = %s ORDER BY path", (i,)).fetchall()
+    return "place.html", dict(what=what, base="/" + P.TABLE[what], p=p | {"topics": tops}, subs=subs, works=ws, read=sum(w["status"] == "read" for w in ws), actions=A.listed(c, org_id=i) if what == "org" else [], back_url=here,
+        owner=P.get(c, "org", p["org_id"]) if p.get("org_id") else None, topics=T.ordered(c), chosen={t["path"] for t in tops})
 
 @page
 def topic_edit(req, c, form):
@@ -220,7 +252,7 @@ def topic(req, c, form):
     a = dict(topic=p); fam = T.family(c, p)
     ws = c.execute(CARD + f"WHERE w.status NOT IN ('dropped','set-aside','inbox') AND EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND x.state = 'accepted' AND {UNDER}) ORDER BY array_position(ARRAY['reading','to-read','read'], w.status), priority NULLS LAST, title", a).fetchall()
     ns = c.execute(f"SELECT DISTINCT n.* FROM notes n JOIN note_topics x ON x.note_id = n.id JOIN topics t ON t.id = x.topic_id WHERE n.deleted_at IS NULL AND x.state = 'accepted' AND {UNDER} ORDER BY n.title", a).fetchall()
-    return "topic.html", dict(t=t, fam=fam[1:], works=ws, notes=ns, others=[x for x in all_topics(c) if x != p and not x.startswith(p + "/")],
+    return "topic.html", dict(t=t, fam=fam[1:], works=ws, notes=ns, places=[("Organizations", "organization", P.listed(c, "org", p)), ("Sources", "source", P.listed(c, "source", p))], others=[x for x in all_topics(c) if x != p and not x.startswith(p + "/")],
         waiting=c.execute(f"SELECT count(*) n FROM works w WHERE status = 'inbox' AND EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER})", a).fetchone()["n"])
 
 @page
@@ -261,5 +293,5 @@ async def life(app):
 
 R = Route
 app = Starlette(lifespan=life, middleware=[Middleware(SameSite)], routes=[R("/", home), R("/inbox", inbox), R("/to-read", inbox), R("/finished", inbox), R("/triage", triage, methods=["POST"]), R("/item/{id:int}", work), R("/item/{id:int}", work_save, methods=["POST"]),
-    R("/item/{id:int}/delete", work_delete, methods=["POST"]), R("/add", add, methods=["POST"]), R("/queue", queue, methods=["POST"]), R("/tag", tag, methods=["POST"]), R("/actions", action_list, methods=["GET", "POST"]), R("/action/{id:int}", action_save, methods=["POST"]), R("/favicon.svg", icon), R("/apple-touch-icon.png", icon), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
+    R("/item/{id:int}/delete", work_delete, methods=["POST"]), R("/add", add, methods=["POST"]), R("/queue", queue, methods=["POST"]), R("/tag", tag, methods=["POST"]), R("/actions", action_list, methods=["GET", "POST"]), R("/action/{id:int}", action_save, methods=["POST"]), R("/organizations", place_list, methods=["GET", "POST"]), R("/sources", place_list, methods=["GET", "POST"]), R("/organization/{id:int}", place, methods=["GET", "POST"]), R("/source/{id:int}", place, methods=["GET", "POST"]), R("/favicon.svg", icon), R("/apple-touch-icon.png", icon), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
     R("/authors", author_list), R("/author/{id:int}", author, methods=["GET", "POST"]), R("/search", search), R("/ask", ask_page)])

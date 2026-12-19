@@ -60,6 +60,20 @@ CREATE TABLE IF NOT EXISTS links (
   from_note int REFERENCES notes ON DELETE CASCADE, to_note int REFERENCES notes ON DELETE CASCADE,
   origin text NOT NULL CHECK (origin IN ('wikilink','suggested')), confidence real, evidence text,
   PRIMARY KEY (from_note, to_note, origin));
+-- Places, not things to read. An organization might have no source, and a source might have no organization.
+CREATE TABLE IF NOT EXISTS organizations (
+  id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL, url text, note text, added date NOT NULL DEFAULT current_date);
+CREATE TABLE IF NOT EXISTS sources (
+  id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL, url text NOT NULL,
+  kind text NOT NULL DEFAULT 'other' CHECK (kind IN ('blog','podcast','youtube','other')),
+  org_id int REFERENCES organizations ON DELETE SET NULL, note text, added date NOT NULL DEFAULT current_date);
+CREATE TABLE IF NOT EXISTS org_topics (
+  org_id int REFERENCES organizations ON DELETE CASCADE, topic_id int REFERENCES topics ON DELETE CASCADE,
+  state text NOT NULL CHECK (state IN ('accepted','suggested')), PRIMARY KEY (org_id, topic_id));
+CREATE TABLE IF NOT EXISTS source_topics (
+  source_id int REFERENCES sources ON DELETE CASCADE, topic_id int REFERENCES topics ON DELETE CASCADE,
+  state text NOT NULL CHECK (state IN ('accepted','suggested')), PRIMARY KEY (source_id, topic_id));
+ALTER TABLE actions ADD COLUMN IF NOT EXISTS org_id int REFERENCES organizations ON DELETE SET NULL;
 -- Search: passages from your notes, plus one generated passage per work.
 CREATE TABLE IF NOT EXISTS chunks (
   id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
