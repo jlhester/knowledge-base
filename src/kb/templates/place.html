@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block title %}{{p.name}}{% endblock %}{% block main %}<h1>{{p.name}}</h1>
 <small>{% if what=='source' %}{{source_kinds[p.kind]}}{% if owner %} · <a href="/organization/{{owner.id}}">{{owner.name}}</a>{% endif %} · {% endif %}Added {{p.added|day}}</small><div>{{chips(p)}}</div>
 {{topicform(topics, chosen)}}
-{% if p.url %}<p><a class="btn" href="{{p.url|safe_url}}" rel="noreferrer">Open {{p.url|host}}</a></p>{% endif %}
+{% if p.url %}<p><a class="btn" href="{{p.url|safe_url}}" target="_blank" rel="noreferrer">Open {{p.url|host}}</a></p>{% endif %}
 {% if p.note %}<p style="white-space:pre-line">{{p.note}}</p>{% endif %}
 {% if what=='org' %}{% if actions %}<h2>Actions</h2>{% for a in actions %}{{action(a, back_url, True, orgs)}}{% endfor %}{% endif %}
 <details><summary class="btn" style="display:inline-block">Add action</summary><div style="margin-top:10px">{{addaction(back_url, none, '', p.id)}}</div></details>
@@ -11,4 +11,5 @@
 <label class="f"><span>Link{{' (optional)' if what=='org'}}</span><input class="w" name="url" inputmode="url" autocapitalize="none" {{'required' if what=='source'}} value="{{(p.url or '') if p}}"></label>
 {% if what=='source' %}<div class="row"><select name="kind" aria-label="Type">{% if not p %}<option value="">Work out the type</option>{% endif %}{% for k, n in source_kinds.items() %}<option value="{{k}}" {{'selected' if p and k==p.kind}}>{{n}}</option>{% endfor %}</select>{{orgsel(orgs, p.org_id if p)}}</div>{% endif %}
 <label class="f"><span>Note (optional)</span><textarea name="note" rows="3" maxlength="4000">{{(p.note or '') if p}}</textarea></label><button class="pri">Save</button></form>
+<p><a class="btn" href="/merge?what={{what}}&amp;a={{p.id}}">Merge with…</a></p>
 <form method="post" style="margin-top:12px" onsubmit="return confirm('Delete this {{'organization' if what=='org' else 'source'}}? Saved items{{', sources and actions' if what=='org'}} are kept.')"><button name="act" value="delete">Delete</button></form></details>{% endblock %}

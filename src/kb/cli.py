@@ -1,5 +1,5 @@
 import argparse, logging, sys
-from . import authors, config, db, topics as T, works
+from . import authors, config, db, links, topics as T, works
 from .db import tx
 
 def topics_cmd(a):
@@ -61,6 +61,13 @@ def todo_cmd(a):
         if a.what: A.add(c, " ".join(a.what), a.type, a.due, pick(c, a.item)["id"] if a.item else None, a.note)
         for r in A.listed(c): print(f"{str(r['due'] or ''):<11} {r['kind']:<6} {r['what']}{' (doing)' if r['status'] == 'doing' else ''}")
 
+def merge_cmd(a):
+    from . import merge
+    with tx() as c:
+        k, g = pick(c, a.keep), pick(c, a.other)
+        if not a.yes: sys.exit(f"kb: this would merge {g['id']}, {g['title']}, into {k['id']}, {k['title']}. Add --yes to do it")
+        merge.pair(c, "item", k["id"], g["id"]); merge.backup_first(); merge.merge(c, "item", k["id"], g["id"]); print("merged into", k["id"], k["title"])
+
 def delete_cmd(a):
     with tx() as c:
         w = pick(c, " ".join(a.item))
@@ -86,7 +93,9 @@ def ask_cmd(a):
 
 def add_cmd(a):
     with tx() as c:
-        for u in a.urls: i, new = works.add(c, u, status="to-read"); print(i, "added" if new else "already there")
+        for u in a.urls:
+            if (f := links.everywhere(c, u)) and f[0][0] != "item": print(f"already there as {'an organization' if f[0][0] == 'org' else 'a source'}: {f[0][1]['name']}"); continue
+            i, new = works.add(c, u, status="to-read"); print(i, "added" if new else "already there")
 
 def serve(a):
     import uvicorn
@@ -102,6 +111,7 @@ def main():
     cmd("show", show_cmd, "show an item's details").add_argument("item", nargs="+")
     s = cmd("set", set_cmd, "change an item's details"); s.add_argument("item", help="number, or part of the title in quotes"); s.add_argument("changes", nargs="+", metavar="field=value", help="fields: " + ", ".join(works.EDITABLE) + ". Use += to add to a list. Separate authors with ;")
     s = cmd("todo", todo_cmd, "list things to do, or add one"); s.add_argument("what", nargs="*"); s.add_argument("--type", default="other", help="apply, build or other"); s.add_argument("--due", default="", help="such as 2026-12-31"); s.add_argument("--item", help="the saved item it came from"); s.add_argument("--note", default="")
+    s = cmd("merge", merge_cmd, "combine two items that are the same"); s.add_argument("keep", help="number or title of the one to keep"); s.add_argument("other"); s.add_argument("--yes", action="store_true")
     s = cmd("delete", delete_cmd, "delete an item for good"); s.add_argument("item", nargs="+"); s.add_argument("--yes", action="store_true")
     s = cmd("search", search_cmd, "search everything"); s.add_argument("query", nargs="+"); s.add_argument("--mine", action="store_true", help="only your own writing"); s.add_argument("--limit", type=int, default=10)
     for x in ("topic", "status", "kind"): s.add_argument("--" + x)

@@ -19,8 +19,7 @@ Q.addEventListener('pointermove',e=>{if(!d)return;if(e.clientY<70)scrollBy(0,-12
 for(const x of Q.children){if(x===d)continue;const r=x.getBoundingClientRect();if(e.clientY>r.top&&e.clientY<r.bottom){const up=x.compareDocumentPosition(d)&4;if(up?e.clientY<r.top+r.height/2:e.clientY>r.top+r.height/2)up?x.before(d):x.after(d);break}}});
 const end=()=>{if(!d)return;const x=d;d=null;x.classList.remove('drag');if(order()===start)return;const b=new URLSearchParams({id:x.dataset.id,back:{{here_url|tojson}}});x.nextElementSibling?b.append('before',x.nextElementSibling.dataset.id):b.append('after',x.previousElementSibling.dataset.id);send(b)};
 Q.addEventListener('pointerup',end);Q.addEventListener('pointercancel',end)})()</script>
-{% else %}<form method="post" action="/add" class="row"><input name="url" type="url" required placeholder="Paste a link to save in To be read" aria-label="Link to save in To be read" class="grow"><button>Save</button></form>
-<form class="row" style="margin-top:10px">{{tsel(topics, topic)}}{{kindsel(kind)}}{{sortsel(sort, "My order")}}<button>Filter</button></form>
+{% else %}<form class="row">{{tsel(topics, topic)}}{{kindsel(kind)}}{{sortsel(sort, "My order")}}<button>Filter</button></form>
 {% if due %}<div class="row" style="margin-top:1.6em"><h2 class="grow" style="margin:0">Due soon</h2><a class="btn" href="/actions">All actions</a></div>{% for a in due %}{{action(a, '/', True, orgs)}}{% endfor %}{% endif %}
 {% if reading %}<h2>Reading now</h2>{% for w in reading %}{{item(w)}}{% endfor %}{% endif %}
 <div class="row" style="margin-top:1.6em"><h2 class="grow" style="margin:0">Up next</h2><a class="btn" href="/to-read">Add</a><a class="btn" href="{{here_url}}">Edit list</a></div>{% for w in next %}{{item(w)}}{% else %}<p class="mut">Nothing here yet. Pick something from <a href="/to-read">To be read</a>.</p>{% endfor %}

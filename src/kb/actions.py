@@ -16,20 +16,11 @@ def clean(what, kind, due):
 def tidy_note(x): return str(x or "").strip()[:2000] or None
 
 def add(c, what, kind="other", due="", work_id=None, note="", org_id=None):
-    """An item that's only in Triage moves out of it, without joining the reading list."""
+    """The item it came from, if any, stays what it is."""
     what, kind, due = clean(what, kind, due)
     if work_id:
-        w = c.execute("SELECT status FROM works WHERE id = %s", (work_id,)).fetchone()
-        if not w: raise ValueError("no such item")
-        if w["status"] in ("inbox", "set-aside", "dropped"): works.set_status(c, work_id, "saved")
+        if not c.execute("SELECT 1 FROM works WHERE id = %s", (work_id,)).fetchone(): raise ValueError("no such item")
     return c.execute("INSERT INTO actions(what, kind, due, work_id, note, org_id) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id", (what, kind, due, work_id, tidy_note(note), org_id)).fetchone()["id"]
-
-def add_for_items(c, ids, kind):
-    """One action per item, named after it, unless it already has an open one of that type."""
-    for i in ids:
-        w = c.execute("SELECT title FROM works WHERE id = %s", (i,)).fetchone()
-        if not w: raise ValueError("no such item")
-        if not c.execute(f"SELECT 1 FROM actions a WHERE work_id = %s AND kind = %s AND {OPEN}", (i, kind)).fetchone(): add(c, w["title"], kind, "", i)
 
 def get(c, id_):
     a = c.execute("SELECT * FROM actions WHERE id = %s", (id_,)).fetchone()

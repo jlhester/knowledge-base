@@ -3,10 +3,10 @@ import ipaddress, json, logging, re
 from datetime import date
 from urllib.parse import quote, urlsplit
 import httpx
-from . import authors, config, fetch, llm, sync, topics, vault as v
+from . import authors, config, fetch, links, llm, sync, topics, vault as v
 
 log = logging.getLogger("kb.works")
-KINDS = ("article", "paper", "video", "book")
+KINDS = ("article", "paper", "video", "book", "action")
 STATUSES = ("inbox", "to-read", "reading", "read", "saved", "dropped", "set-aside")
 NOT_ARTICLES = [(r"(^|\.)(mail|calendar|meet|photos|accounts?)\.google\.com$|(^|\.)proton\.(me|com)$", "mail, calendar or photos"),
     (r"^docs\.google\.com$|airtable\.com$|^forms\.", "private document or form"), (r"^(www\.)?google\.com$", "search"),
@@ -30,13 +30,15 @@ def not_article(url):
 def slug(t):
     t = re.sub(r'[\\/:*?"<>|#^\[\]%]+', " ", t); return re.sub(r"\s+", " ", t).strip(" .")[:110].strip() or "Untitled"
 
+def natural_kind(u): return "video" if "youtube.com/watch" in (u or "") else "paper" if fetch.PAPERS.match(u or "") else "article"
+
 def add(c, url, title="", status="inbox", triage=False):
     """Returns (id, whether it's new)."""
-    u = fetch.canonical(url); r = c.execute("SELECT id, status FROM works WHERE url = %s", (u,)).fetchone()
-    if r: return r["id"], False
+    if i := links.find(c, "item", url): return i, False
+    u = fetch.canonical(url)
     why = not_article(u) if triage else None
     r = c.execute("INSERT INTO works(kind, title, url, status, problem) VALUES (%s,%s,%s,%s,%s) RETURNING id",
-        ("video" if "youtube.com/watch" in u else "paper" if fetch.PAPERS.match(u) else "article", title or u, u, "set-aside" if why else status, why)).fetchone()
+        (natural_kind(u), title or u, u, "set-aside" if why else status, why)).fetchone()
     return r["id"], True
 
 def import_bookmarks(c, path):
@@ -124,9 +126,15 @@ def place(c, ids, before=None, after=None, end=False):
     q[at:at] = ids
     c.execute("UPDATE works w SET position = x.n FROM unnest(%s::int[]) WITH ORDINALITY x(id, n) WHERE w.id = x.id", (q,))
 
+def to_action(c, wid):
+    """Something to do rather than read, so it leaves every reading list."""
+    set_status(c, wid, "saved"); c.execute("UPDATE works SET kind = 'action' WHERE id = %s", (wid,))
+
 def set_status(c, wid, status):
+    """An action that gets any other status stops being an action."""
     if status not in STATUSES: raise ValueError(status)
-    old = c.execute("SELECT status FROM works WHERE id = %s", (wid,)).fetchone()["status"]
+    w = c.execute("SELECT status, kind, url FROM works WHERE id = %s", (wid,)).fetchone(); old = w["status"]
+    if w["kind"] == "action" and status != "saved": c.execute("UPDATE works SET kind = %s WHERE id = %s", (natural_kind(w["url"]), wid))
     c.execute("""UPDATE works SET status = %(s)s, decided_at = now(),
         started = CASE WHEN %(s)s IN ('reading','read') THEN coalesce(started, current_date) ELSE started END,
         finished = CASE WHEN %(s)s = 'read' THEN coalesce(finished, current_date) WHEN %(s)s = 'reading' THEN NULL ELSE finished END WHERE id = %(i)s""", dict(s=status, i=wid))
@@ -152,6 +160,12 @@ def edit(c, wid, new):
     if not w: raise ValueError("no such item")
     if bad := set(new) - set(EDITABLE): raise ValueError(f"can't set {', '.join(sorted(bad))}; the fields are {', '.join(EDITABLE)}")
     new = {k: [y.strip() for y in x if y.strip()] if isinstance(x, (list, tuple)) else re.sub(r"\r\n?", "\n", x).strip() for k, x in new.items()}; put, done = {}, []
+    if new.get("status") == "saved" and w["kind"] != "action": raise ValueError("to make it something to do, set its kind to action")
+    if new.get("kind") == "action" and w["kind"] != "action":
+        from . import actions
+        new.pop("status", None); new.pop("kind"); done.append("kind"); to_action(c, wid)
+        if not actions.listed(c, work_id=wid): actions.add(c, new.get("title") or w["title"], "other", "", wid)
+    elif w["kind"] == "action" and new.get("kind", "action") != "action" and new.get("status", "saved") == "saved": new["status"] = "to-read"
     if new.get("status", w["status"]) != w["status"]: set_status(c, wid, new["status"])  # first, so dates given here win over the ones it sets
     for k, x in new.items():
         if k == "status": continue
@@ -176,22 +190,25 @@ def edit(c, wid, new):
             if not x and w["kind"] != "book": raise ValueError("the link can't be empty")
             x = fetch.canonical(x) if x and x != w["url"] else x or None
             if x and x != w["url"]:
-                if r := c.execute("SELECT id, title FROM works WHERE url = %s AND id <> %s", (x, wid)).fetchone(): raise ValueError(f"that link is already item {r['id']}, {r['title']}")
+                if (n := links.find(c, "item", x)) and n != wid: r = c.execute("SELECT id, title FROM works WHERE id = %s", (n,)).fetchone(); raise ValueError(f"that link is already item {r['id']}, {r['title']}")
                 if not w["summary"] and new.get("kind", w["kind"]) != "book": put |= dict(processed_at=None, problem=None)  # nothing read yet, so try the new page
         elif k == "isbn":
             x = re.sub(r"[\s-]", "", x) or None
             if x and (r := c.execute("SELECT id, title FROM works WHERE isbn = %s AND id <> %s", (x, wid)).fetchone()): raise ValueError(f"that ISBN is already item {r['id']}, {r['title']}")
         elif k != "search_terms": x = x or None
         if x != w[k]: put[k] = x; done.append(k)
+    if "url" in put: links.moved(c, "item", wid, w["url"], put["url"])
     c.execute(f"UPDATE works SET {''.join(k + ' = %s, ' for k in put)} edited = ARRAY(SELECT DISTINCT unnest(edited || %s::text[])) WHERE id = %s", (*put.values(), done, wid))
     sync.index_work(c, wid)
 
 def delete(c, wid):
     if n := note_for(c, wid): raise ValueError(f"it has a note ({n['path']}). Delete or move that in Obsidian first, or drop the item instead")
     if not c.execute("DELETE FROM works WHERE id = %s", (wid,)).rowcount: raise ValueError("no such item")
+    links.forget(c, "item", wid)
 
 NOTE_STATUSES = ("idea", "draft", "published")
 
+def notes_for(c, wid): return c.execute("SELECT * FROM notes WHERE work_id = %s AND deleted_at IS NULL ORDER BY id", (wid,)).fetchall()
 def note_for(c, wid): return c.execute("SELECT * FROM notes WHERE work_id = %s AND deleted_at IS NULL ORDER BY id LIMIT 1", (wid,)).fetchone()
 
 def new_note(w):

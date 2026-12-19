@@ -2,7 +2,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 -- Things other people made. Owned by this database.
 CREATE TABLE IF NOT EXISTS works (
   id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  kind text NOT NULL DEFAULT 'article' CHECK (kind IN ('article','paper','video','book')),
+  kind text NOT NULL DEFAULT 'article' CHECK (kind IN ('article','paper','video','book','action')),
   title text NOT NULL, subtitle text, url text UNIQUE, isbn text UNIQUE, publisher text,
   published date, published_precision text CHECK (published_precision IN ('day','year')), minutes int,
   status text NOT NULL DEFAULT 'inbox' CHECK (status IN ('inbox','to-read','reading','read','saved','dropped','set-aside')),
@@ -16,9 +16,10 @@ ALTER TABLE works ADD COLUMN IF NOT EXISTS position int;
 -- Fields you changed by hand, which fetching a page again leaves alone.
 ALTER TABLE works ADD COLUMN IF NOT EXISTS edited text[] NOT NULL DEFAULT '{}';
 DO $$ BEGIN  -- databases made before papers had their own kind
-  IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'works_kind_check')) NOT LIKE '%paper%' THEN
-    ALTER TABLE works DROP CONSTRAINT works_kind_check, ADD CONSTRAINT works_kind_check CHECK (kind IN ('article','paper','video','book'));
-  END IF;  -- saved: kept for an action, not for reading
+  IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'works_kind_check')) NOT LIKE '%action%' THEN
+    ALTER TABLE works DROP CONSTRAINT works_kind_check, ADD CONSTRAINT works_kind_check CHECK (kind IN ('article','paper','video','book','action'));
+    UPDATE works SET kind = 'action' WHERE status = 'saved';
+  END IF;  -- saved: the status of every item whose kind is action, since it's not for reading
   IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'works_status_check')) NOT LIKE '%saved%' THEN
     ALTER TABLE works DROP CONSTRAINT works_status_check, ADD CONSTRAINT works_status_check CHECK (status IN ('inbox','to-read','reading','read','saved','dropped','set-aside'));
   END IF;
@@ -74,6 +75,13 @@ CREATE TABLE IF NOT EXISTS source_topics (
   source_id int REFERENCES sources ON DELETE CASCADE, topic_id int REFERENCES topics ON DELETE CASCADE,
   state text NOT NULL CHECK (state IN ('accepted','suggested')), PRIMARY KEY (source_id, topic_id));
 ALTER TABLE actions ADD COLUMN IF NOT EXISTS org_id int REFERENCES organizations ON DELETE SET NULL;
+-- Links something used to have, without http:// and www. Adding one again finds the same thing.
+CREATE TABLE IF NOT EXISTS old_urls (what text NOT NULL CHECK (what IN ('item','org','source')), key text NOT NULL, id int NOT NULL, PRIMARY KEY (what, key));
+-- Numbers of things that were merged into another one.
+CREATE TABLE IF NOT EXISTS merged (what text NOT NULL CHECK (what IN ('item','org','source')), old_id int NOT NULL, new_id int NOT NULL, PRIMARY KEY (what, old_id));
+-- Items with the same title that you've said are different. a is the lower number.
+CREATE TABLE IF NOT EXISTS not_same (a int NOT NULL REFERENCES works ON DELETE CASCADE, b int NOT NULL REFERENCES works ON DELETE CASCADE, PRIMARY KEY (a, b));
+CREATE TABLE IF NOT EXISTS undos (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, made timestamptz NOT NULL DEFAULT now(), message text NOT NULL, state jsonb NOT NULL);
 -- Search: passages from your notes, plus one generated passage per work.
 CREATE TABLE IF NOT EXISTS chunks (
   id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

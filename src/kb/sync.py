@@ -1,6 +1,6 @@
 """One-way copy of the vault's library/ folder into Postgres. Nothing here ever writes to the vault."""
 import hashlib, logging, re
-from . import fetch, llm, vault as v
+from . import fetch, links, llm, vault as v
 
 log = logging.getLogger("kb.sync")
 KINDS = {"articles": "article", "books": "book", "ideas": "idea", "blogs": "blog", "projects": "project"}
@@ -41,9 +41,9 @@ def find_links(body):
 def work_for(c, rel, pr, title):
     """The item a library note belongs to: by kb number, then URL, then title; otherwise a new one."""
     m = re.fullmatch(r"\d+", str(pr.get("kb") or ""))
-    if m and (r := c.execute("SELECT id FROM works WHERE id = %s", (int(m[0]),)).fetchone()): return r["id"]
+    if m and (r := c.execute("SELECT id FROM works WHERE id = %s", (links.current(c, "item", int(m[0])),)).fetchone()): return r["id"]
     url = fetch.canonical(str(pr["url"])) if str(pr.get("url") or "").startswith("http") else None
-    if url and (r := c.execute("SELECT id FROM works WHERE url = %s", (url,)).fetchone()): return r["id"]
+    if url and (i := links.find(c, "item", url)): return i
     k = kind_of(rel)
     if r := c.execute("SELECT id FROM works WHERE lower(title) = lower(%s) AND (kind = 'book') = (%s = 'book')", (title, k)).fetchone(): return r["id"]
     return c.execute("INSERT INTO works(kind, title, url, status, started, processed_at) VALUES (%s, %s, %s, 'reading', current_date, CASE WHEN %s::text IS NULL THEN now() END) RETURNING id", (k, title, url, url)).fetchone()["id"]
@@ -68,7 +68,7 @@ def sync_note(c, rel, force=False):
     c.execute("DELETE FROM chunks WHERE note_id = %s", (nid,)); c.execute("DELETE FROM mentions WHERE note_id = %s", (nid,)); c.execute("DELETE FROM links WHERE from_note = %s AND origin = 'wikilink'", (nid,))
     for i, (hd, t) in enumerate(sections(body)): c.execute("INSERT INTO chunks(note_id, position, heading, text, origin) VALUES (%s,%s,%s,%s,'mine')", (nid, i, hd, t))
     for i, (url, hd, passage) in enumerate(find_links(body)):
-        c.execute("INSERT INTO mentions(work_id, note_id, position, heading, passage) SELECT id, %s, %s, %s, %s FROM works WHERE url = %s AND id IS DISTINCT FROM %s", (nid, i, hd, passage, fetch.canonical(url), wid))
+        if (to := links.find(c, "item", url)) and to != wid: c.execute("INSERT INTO mentions(work_id, note_id, position, heading, passage) VALUES (%s, %s, %s, %s, %s)", (to, nid, i, hd, passage))
     for t in {m.split("/")[-1].strip() for m in re.findall(r"\[\[([^\]|#]+)", body)}:
         c.execute("INSERT INTO links(from_note, to_note, origin) SELECT %s, id, 'wikilink' FROM notes WHERE title = %s AND id <> %s LIMIT 1 ON CONFLICT DO NOTHING", (nid, t, nid))
     return True

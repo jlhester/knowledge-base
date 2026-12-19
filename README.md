@@ -33,7 +33,8 @@ Obsidian vault ──(one-way sync)──▶ Postgres + pgvector ◀── web p
 - **Actions:** things to do, such as applications and projects to build, with deadlines. They can come from a saved item.
 - **Organizations and Sources:** companies and nonprofits you're interested in, and blogs, podcasts and channels worth following. A source can belong to an organization, and both show what you've saved from them.
 - **Finished:** everything you've read, with your ratings and notes.
-- **Triage:** keep or drop imported links in bulk. Keeping one accepts its suggested topics.
+- **Triage:** sort imported links into something to read, an action, an organization or a source, or drop them. You can undo a choice right after making it.
+- **Duplicates:** links are checked against everything you've saved, including links that have since changed. Merge two items, organizations or sources that turn out to be the same.
 - **Search:** by word and by meaning together, filtered by topic, status or kind, or limited to your own writing.
 - **Topics:** nested, such as `ai-safety/evals`. Rename, merge or remove them in one place.
 - **Authors:** everything by one person on one page, with other spellings and usernames merged.
@@ -148,6 +149,8 @@ claude mcp add --scope user knowledge-base -- "$PWD/.venv/bin/kb" mcp
 | `works.py` | Importing, processing, status changes and notes |
 | `actions.py` | Things to do |
 | `tracked.py` | Organizations and sources |
+| `sorting.py` | Deciding what a link is, and undoing it |
+| `links.py`, `merge.py` | Finding duplicates and combining them |
 | `topics.py`, `authors.py` | Editing topics, and merging author names |
 | `search.py` | Full-text and [pgvector](https://github.com/pgvector/pgvector) results merged into one ranking |
 | `ask.py`, `mcp_server.py` | Answering questions, and access for other agents |

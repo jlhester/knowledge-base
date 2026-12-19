@@ -13,7 +13,7 @@ def vault(tmp_path, monkeypatch, testdb):
     monkeypatch.setattr(v, "VAULT", tmp_path)
     for d in ("library/articles", "library/books", "library/ideas", "library/blogs", "Private"): (tmp_path / d).mkdir(parents=True)
     with db.tx() as c:
-        for t in ("actions", "sources", "organizations", "works", "notes", "creators", "topics"): c.execute(f"TRUNCATE {t} CASCADE")
+        for t in ("old_urls", "merged", "undos", "actions", "sources", "organizations", "works", "notes", "creators", "topics"): c.execute(f"TRUNCATE {t} CASCADE")
         for p, d in (("ai", ""), ("ai/evals", "tests"), ("ai/control", ""), ("safety", ""), ("safety/evals", ""), ("search", "")): T.ensure(c, p, d)
     return tmp_path
 
@@ -319,8 +319,8 @@ def test_actions(vault, monkeypatch, capsys):
     def acts(**k):
         with db.tx() as c: return [r["what"] for r in X.listed(c, **k)]
     with db.tx() as c: a, b, r = (W.add(c, f"https://a.org/{x}", x, s)[0] for x, s in (("Fellow", "inbox"), ("Sprint", "inbox"), ("Paper", "to-read"))); T.assign(c, "work", a, ["search"], "suggested")
-    assert post("/tag", id=[a, r], picktopic="action:apply", back="/inbox") == 303 and (status(a), status(b), status(r)) == ("saved", "inbox", "to-read") and acts() == ["Fellow", "Paper"]
-    assert post("/tag", id=[a], picktopic="action:apply") == 303 and len(acts()) == 2 and post("/tag", id=[a], picktopic="action:nap") == 400 and post("/tag", picktopic="action:build") == 400
+    assert post("/triage", id=[a, r], act="action", back="/inbox") == 303 and (status(a), status(b), status(r)) == ("saved", "inbox", "saved") and acts() == ["Fellow", "Paper"]
+    assert post("/triage", id=[a], act="action") == 303 and len(acts()) == 2 and post("/triage", id=[a], act="nap") == 400 and post("/triage", act="action") == 400
     h = t.get("/inbox").text; assert ">Fellow</a>" not in h and ">Sprint</a>" in h and "Actions (2)" in h and ">Fellow</a>" in t.get("/topic/search").text
     soon, late, far = (str(date.today() + timedelta(days=d)) for d in (3, -2, 40))
     assert post("/actions", what=" Build  it ", kind="build", due=soon, work=b) == 303 and post("/actions", what="Old", kind="other", due=late) == 303 and post("/actions", what="Far", kind="other", due=far) == 303
@@ -332,7 +332,7 @@ def test_actions(vault, monkeypatch, capsys):
     assert post(f"/action/{one['Old']}", act="todo") == 303 and "Old" in acts() and post(f"/action/{one['Old']}", act="nap") == 400 and post("/action/99999", act="done") == 400
     assert post(f"/action/{one['Far']}", act="save", what="Near", kind="apply", due="", status="doing") == 303 and "Near" in acts(kind="apply")
     assert "<b>Build it</b>" in t.get(f"/item/{b}").text and post(f"/action/{one['Build it']}", act="delete") == 303 and status(b) == "inbox"
-    assert post(f"/action/{one['Paper']}", act="delete") == 303 and status(r) == "to-read"
+    assert post(f"/action/{one['Paper']}", act="delete") == 303 and status(r) == "inbox"
     with db.tx() as c: W.delete(c, a)
     assert "Fellow" in acts()
     monkeypatch.setattr(sys, "argv", ["kb", "todo", "Call", "Sam", "--due", soon]); monkeypatch.setattr(db, "close", lambda: None); cli.main(); assert f"{soon}  other  Call Sam" in capsys.readouterr().out
@@ -379,6 +379,92 @@ def test_organizations_and_sources(vault, monkeypatch):
     assert post(f"/action/{a}", **save) == "/actions" and q("SELECT org_id FROM actions")[0]["org_id"] == oid and post(f"/action/{a}", org="", **save) == "/actions" and q("SELECT org_id FROM actions")[0]["org_id"] is None and post(f"/action/{a}", org=oid, **save) == "/actions"
     with db.tx() as c: home, art = W.add(c, "https://npo.org/", "Home | The NPO", triage=True)[0], W.add(c, "https://npo.org/p/a-post", "A post")[0]
     st = lambda i: q("SELECT status FROM works WHERE id = %s", i)[0]["status"]
-    assert st(home) == "set-aside" and post("/tag", id=[home], picktopic="track:org", back="/inbox") == "/inbox" and st(home) == "dropped" and ">The NPO</a>" in t.get("/organizations").text
-    assert post("/tag", id=[art], picktopic="track:org") == 400 and st(art) == "inbox" and post("/tag", id=[home], picktopic="track:nap") == 400 and post("/tag", id=[home], picktopic="track:org") == "/" and len(q("SELECT 1 FROM organizations WHERE name = 'The NPO'")) == 1
+    assert st(home) == "set-aside" and post("/triage", id=[home], act="org", back="/inbox").startswith("/inbox?undo=") and st(home) == "dropped" and ">The NPO</a>" in t.get("/organizations").text
+    assert post("/triage", id=[art], act="org").startswith("/inbox?undo=") and st(art) == "dropped" and len(q("SELECT 1 FROM organizations WHERE url LIKE '%%npo.org'")) == 1
     assert post(o, act="delete") == "/organizations" and t.get(o).status_code == 400 and q("SELECT org_id FROM sources WHERE name = 'Lab blog'")[0]["org_id"] is None and q("SELECT org_id FROM actions")[0]["org_id"] is None and st(ids[0]) == "read"
+
+def client(monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    def post(u, **k): r = t.post(u, data=k, headers={"origin": "http://localhost"}, follow_redirects=False); return r.headers["location"] if r.status_code == 303 else r.text if r.status_code == 200 else r.status_code
+    def q(s, *a):
+        with db.tx() as c: return c.execute(s, a or None).fetchall()
+    return t, post, q
+
+def test_same_link_is_found_again(vault, monkeypatch):
+    from kb import tracked as P
+    t, post, q = client(monkeypatch)
+    with db.tx() as c:
+        i, _ = W.add(c, "https://www.a.org/p?utm_source=x", "One", "to-read"); assert W.add(c, "http://a.org/p/")[0] == i
+        W.edit(c, i, dict(url="https://new.org/p")); assert W.add(c, "https://a.org/p") == (i, False) and W.add(c, "https://www.new.org/p") == (i, False)
+        j, _ = W.add(c, "https://b.org/x", "Two")
+        for taken in ("https://a.org/p", "http://www.new.org/p"):
+            with pytest.raises(ValueError): W.edit(c, j, dict(url=taken))
+        W.edit(c, i, dict(url="https://a.org/p")); assert W.add(c, "https://new.org/p") == (i, False)
+        o = P.save(c, "org", dict(name="Lab", url="https://www.lab.org")); P.save(c, "org", dict(url="https://lab.ai"), o); assert P.put(c, "org", dict(name="Other", url="http://lab.org/")) == (o, False) and P.put(c, "org", dict(name="lab", url="https://x.org")) == (o, False)
+    (vault / "library/ideas/n.md").write_text("see https://new.org/p ok"); sync.sync_all(db.tx); assert [r["work_id"] for r in q("SELECT work_id FROM mentions")] == [i]
+    with db.tx() as c: W.delete(c, j); assert W.add(c, "https://b.org/x")[1]
+
+def test_add_page(vault, monkeypatch):
+    t, post, q = client(monkeypatch); monkeypatch.setattr(fetch, "fetch", lambda u, x: fetch.Page(url=u, title="Blog - Big Lab"))
+    assert "What is it?" in t.get("/add?as=org").text and "+ Add" in t.get("/topics").text
+    at = post("/add", url="https://a.org/1", **{"as": "keep"}); assert at.startswith("/item/") and q("SELECT status FROM works")[0]["status"] == "to-read"
+    h = post("/add", url="www.a.org/1/", **{"as": "next"}); assert "Already saved" in h and "To be read" in h and q("SELECT position FROM works")[0]["position"] is None
+    h = post("/add", url="https://biglab.org/blog", **{"as": "org"}); assert 'value="Big Lab"' in h and 'value="https://biglab.org"' in h and not q("SELECT 1 FROM organizations")
+    o = post("/add", url="https://biglab.org/blog", save="1", **{"as": "org", "name-new": "Big Lab", "url-new": "https://biglab.org", "note-new": "hm"}); assert o.startswith("/organization/") and q("SELECT note FROM organizations")[0]["note"] == "hm"
+    h = post("/add", url="https://www.biglab.org/", **{"as": "org"}); assert "Already saved" in h and "Also add" not in h
+    h = post("/add", url="https://biglab.org/", **{"as": "source"}); assert "Already saved" in h and "Also add it as a source" in h
+    assert 'name="url-new"' in post("/add", url="https://biglab.org/", anyway="1", **{"as": "source"}) and post("/add", url="https://biglab.org/", anyway="1", save="1", **{"as": "source", "name-new": "Big Lab blog", "url-new": "https://biglab.org"}).startswith("/source/")
+    at = post("/add", url="https://jobs.org/9", title="A job", save="1", **{"as": "action", "what-new": "Apply", "kind-new": "apply", "org-new": o.split("/")[-1]}); assert at.startswith("/item/")
+    assert [(r["kind"], r["status"], r["title"]) for r in q("SELECT * FROM works WHERE url LIKE '%%jobs%%'")] == [("action", "saved", "A job")] and [(r["what"], r["org_id"]) for r in q("SELECT * FROM actions")] == [("Apply", int(o.split("/")[-1]))]
+    assert 'name="what-new"' in post("/add", url="", **{"as": "action"}) and post("/add", url="", save="1", **{"as": "action", "what-new": "Call Sam", "kind-new": "other"}) == "/actions" and post("/add", url="", **{"as": "keep"}) == 400 and post("/add", url="nope", **{"as": "org"}) == 400
+
+def test_sorting_and_undo(vault, monkeypatch):
+    t, post, q = client(monkeypatch)
+    with db.tx() as c:
+        a, b, d = (W.add(c, f"https://{h}/blog", f"Blog – {n}")[0] for h, n in (("www.apollo.ai", "Apollo Research"), ("b.org", "Bee"), ("d.org", "Dee"))); T.assign(c, "work", a, ["ai/evals"], "suggested"); W.set_status(c, d, "to-read"); W.place(c, [d], end=True)
+    row = lambda i: q("SELECT status, kind, position FROM works WHERE id = %s", i)[0]; state = lambda i: tuple(row(i).values())
+    h = t.get("/inbox?q=apollo").text; assert f'value="keep:{a}"' in h and f"/item/{a}?from=/inbox%3Fq%3Dapollo" in h and f"as=org&amp;id={a}&amp;back=/inbox%3Fq%3Dapollo" in h
+    h = t.get(f"/sort?as=org&id={a}&back=/inbox").text; assert 'value="Apollo Research"' in h and 'value="https://www.apollo.ai"' in h and t.get("/sort?as=org").status_code == 400
+    at = post("/triage", id=a, act="org", back="/inbox?q=blog", **{f"name-{a}": "Apollo", f"url-{a}": "https://apollo.ai"}); n = at.split("undo=")[1]; assert at == f"/inbox?q=blog&undo={n}" and state(a)[0] == "dropped"
+    assert q("SELECT name, path FROM organizations JOIN org_topics ON org_id = organizations.id JOIN topics t ON t.id = topic_id")[0] == {"name": "Apollo", "path": "ai/evals"}
+    r = t.get(at); assert "moved to Organizations" in r.text and f'name="id" value="{n}"' in r.text and r.headers["cache-control"] == "no-store"
+    assert post("/undo", id=n, back="/inbox?q=blog") == "/inbox?q=blog&undone=1" and state(a) == ("inbox", "article", None) and not q("SELECT 1 FROM organizations") and q("SELECT state FROM work_topics")[0]["state"] == "suggested" and post("/undo", id=n) == 400
+    n = post("/triage", id=[b, d], act="action", back="/to-read", **{f"what-{b}": "Do b", f"kind-{b}": "build", f"due-{b}": "2030-01-02"}).split("undo=")[1]
+    assert state(b) == state(d) == ("saved", "action", None) and {(r["what"], r["kind"]) for r in q("SELECT * FROM actions")} == {("Do b", "build"), ("Blog – Dee", "other")} and "Already in Actions" in t.get(f"/sort?as=action&id={b}").text
+    h = t.get(f"/item/{b}").text; assert "<b>Do b</b>" in h and "Add another action" in h and "Start reading" not in h and "Start notes" not in h and 'name="finished"' not in h and ">Blog – Bee</a>" not in t.get("/to-read").text + t.get("/inbox").text
+    post("/undo", id=n); assert state(d) == ("to-read", "article", 1) and state(b)[0] == "inbox" and not q("SELECT 1 FROM actions")
+    n = post("/triage", one=f"keep:{b}", id=[a, d], back="/inbox").split("undo=")[1]; assert state(b)[0] == "to-read" and state(a)[0] == "inbox"; post(f"/item/{b}", only_status="reading"); assert post("/undo", id=n) == 400 and state(b)[0] == "reading"
+    assert post(f"/item/{b}", title="Bee", kind="action") == f"/item/{b}" and state(b) == ("saved", "action", None) and [r["what"] for r in q("SELECT what FROM actions")] == ["Bee"]
+    assert post("/triage", id=b, act="keep").startswith("/inbox?undo") and state(b) == ("to-read", "article", None) and post(f"/item/{b}", status="saved") == 400
+    assert post(f"/item/{a}?from=/inbox", title="Apollo blog") == f"/item/{a}?from=/inbox" and "Back to the list" in t.get(f"/item/{a}?from=/inbox").text and "evil" not in t.get(f"/item/{a}?from=//evil.org").text and 'target="_blank"' in t.get(f"/item/{a}").text
+
+def test_merging(vault, monkeypatch):
+    from kb import actions as X, merge, tracked as P
+    t, post, q = client(monkeypatch); backed = []; monkeypatch.setattr(merge, "backup_first", lambda: backed.append(1))
+    with db.tx() as c:
+        a, b, z = W.add(c, "https://a.org/same", "Same long title", "read")[0], W.add(c, "https://b.org/same", "Same Long Title!")[0], W.add(c, "https://z.org", "Something else")[0]
+        W.edit(c, a, dict(rating="4")); W.edit(c, b, dict(rating="2", minutes="9", summary="About bees", authors=["Ann"])); T.assign(c, "work", a, ["search"], "suggested"); T.assign(c, "work", b, ["search", "ai/evals"]); X.add(c, "Do it", "build", "", b); W.edit(c, b, dict(url="https://b.org/moved"))
+    for n, i in (("A", a), ("B", b)): (vault / f"library/articles/{n}.md").write_text(f"---\nkb: {i}\n---\nnote {n}")
+    (vault / "library/ideas/i.md").write_text("https://b.org/moved and https://a.org/same"); sync.sync_all(db.tx)
+    assert "Might be the same as" in t.get("/inbox").text and "Same long title" in t.get(f"/merge?a={b}").text and "Something else" in t.get(f"/merge?a={b}&q=ELSE").text and ">Same long title<" in t.get(f"/merge?a={z}&q=https://a.org/same").text
+    h = t.get(f"/merge?what=item&a={b}&b={a}").text; assert f'value="{a}" checked' in h and "Do it" in h and "library/articles/B.md" in h and not backed
+    assert post("/merge", what="item", a=b, b=99999, keep=b) == 400 and not backed
+    assert post("/merge", what="item", a=b, b=a, keep=a) == f"/item/{a}" and backed
+    w = q("SELECT * FROM works WHERE id = %s", a)[0]; assert (w["rating"], w["minutes"], w["summary"], w["status"], w["url"]) == (4, 9, "About bees", "read", "https://a.org/same") and not q("SELECT 1 FROM works WHERE id = %s", b)
+    assert {(r["path"], r["state"]) for r in q("SELECT path, state FROM work_topics JOIN topics ON id = topic_id")} == {("search", "accepted"), ("ai/evals", "accepted")} and q("SELECT work_id FROM actions")[0]["work_id"] == a and {r["work_id"] for r in q("SELECT work_id FROM notes WHERE kind = 'article'")} == {a} and {r["work_id"] for r in q("SELECT work_id FROM mentions")} == {a}
+    h = t.get(f"/item/{b}"); assert h.status_code == 200 and str(h.url).endswith(f"/item/{a}") and "note A" in h.text and "note B" in h.text
+    with db.tx() as c: assert {W.add(c, u)[0] for u in ("https://a.org/same", "https://b.org/same", "https://b.org/moved")} == {a}
+    (vault / "library/articles/B.md").write_text(f"---\nkb: {b}\n---\nnote B changed"); sync.sync_all(db.tx); assert len(q("SELECT 1 FROM works")) == 2 and q("SELECT work_id FROM notes WHERE title = 'B'")[0]["work_id"] == a
+    with db.tx() as c: e = W.add(c, "https://e.org", "Same long title")[0]
+    assert post("/not-same", id=e, back="/inbox") == "/inbox?undone=2" and "Might be the same" not in t.get("/inbox").text + t.get(f"/item/{a}").text
+    with db.tx() as c:
+        merge.merge(c, "item", e, a); assert W.add(c, "https://b.org/same")[0] == e and {r["new_id"] for r in c.execute("SELECT new_id FROM merged")} == {e}
+        o, p = P.save(c, "org", dict(name="Lab", url="https://lab.org")), P.save(c, "org", dict(name="The Lab", url="https://lab.ai", note="n")); s = P.save(c, "source", dict(name="S", url="https://s.org", org=p)); X.add(c, "Join", "apply", org_id=p)
+    assert "The Lab" in t.get(f"/merge?what=org&a={o}").text and post("/merge", what="org", a=o, b=p, keep=o) == f"/organization/{o}" and q("SELECT note FROM organizations") == [{"note": "n"}] and q("SELECT org_id FROM sources")[0]["org_id"] == o and q("SELECT org_id FROM actions WHERE what = 'Join'")[0]["org_id"] == o and str(t.get(f"/organization/{p}").url).endswith(f"/organization/{o}")
+
+def test_old_databases_get_the_action_kind(vault):
+    with db.tx() as c: i = W.add(c, "https://a.org/1", "One")[0]; c.execute("ALTER TABLE works DROP CONSTRAINT works_kind_check, ADD CONSTRAINT works_kind_check CHECK (kind IN ('article','paper','video','book'))"); c.execute("UPDATE works SET status = 'saved'")
+    db.init(); db.init()
+    with db.tx() as c: assert c.execute("SELECT kind FROM works WHERE id = %s", (i,)).fetchone()["kind"] == "action"

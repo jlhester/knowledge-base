@@ -1,7 +1,7 @@
 """Organizations you're interested in, and sources worth following: blogs, podcasts, channels. A source can belong to an organization."""
 import re
 from urllib.parse import urlsplit
-from . import topics as T, works
+from . import links, topics as T
 
 KINDS = {"blog": "Blog or newsletter", "podcast": "Podcast", "youtube": "YouTube channel", "other": "Other"}
 TABLE = {"org": "organizations", "source": "sources"}
@@ -37,30 +37,22 @@ def save(c, what, f, id_=None):
         if "org" in f: new["org_id"] = get(c, "org", int(f["org"]))["id"] if f["org"] else None
         if "url" in new and not new["url"]: raise ValueError("a source needs a link")
     if "name" in new and not new["name"]: raise ValueError(f"give the {NOUN[what]} a name")
-    if new.get("url") and (r := c.execute(f"SELECT name FROM {TABLE[what]} WHERE regexp_replace(url, '^https?://(www\\.)?', '') = regexp_replace(%s, '^https?://(www\\.)?', '') AND id IS DISTINCT FROM %s", (new["url"], id_)).fetchone()):
-        raise ValueError(f"that link is already saved as {r['name']}")
+    if new.get("url") and (i := links.find(c, what, new["url"])) and i != id_: raise ValueError(f"that link is already saved as {get(c, what, i)['name']}")
+    if id_ and "url" in new and new["url"] != old["url"]: links.moved(c, what, id_, old["url"], new["url"])
     if not id_: return c.execute(f"INSERT INTO {TABLE[what]}({', '.join(new)}) VALUES ({', '.join(['%s'] * len(new))}) RETURNING id", list(new.values())).fetchone()["id"]
     if new: c.execute(f"UPDATE {TABLE[what]} SET {', '.join(k + ' = %s' for k in new)} WHERE id = %s", (*new.values(), id_))
     return old["id"]
 
 def delete(c, what, id_):
     """Linked sources, actions and saved items are kept."""
-    get(c, what, id_); c.execute(f"DELETE FROM {TABLE[what]} WHERE id = %s", (id_,))
+    get(c, what, id_); c.execute(f"DELETE FROM {TABLE[what]} WHERE id = %s", (id_,)); links.forget(c, what, id_)
 
-def from_items(c, ids, what):
-    """Turn saved home pages into organizations or sources. They leave Triage, since there's nothing to read."""
-    for i in ids:
-        w = c.execute("SELECT title, url, status FROM works WHERE id = %s", (i,)).fetchone()
-        if not w: raise ValueError("no such item")
-        u = urlsplit(w["url"] or ""); home = (u.hostname or "").endswith("youtube.com") and u.path != "/watch" or u.path.strip("/").count("/") == 0 and not u.query
-        if not u.hostname or not home or u.hostname == "arxiv.org": raise ValueError(f"“{w['title']}” looks like an article, not a home page. Add its site from the {TABLE[what].title()} page instead.")
-        name = re.sub(r"^home( page)?\s*[-|–—:]\s*|\s*[-|–—]\s*(youtube|substack|home)$", "", w["title"], flags=re.I).strip()
-        if not name or name.lower() in ("home", "home page") or name.startswith("http"): name = u.hostname.removeprefix("www.")
-        same = c.execute(f"SELECT 1 FROM {TABLE[what]} WHERE regexp_replace(url, '^https?://(www\\.)?', '') = regexp_replace(%s, '^https?://(www\\.)?', '')", (tidy_url(w["url"]),)).fetchone()
-        if not same:
-            n = save(c, what, dict(name=name, url=w["url"]))
-            T.assign(c, what, n, [r["path"] for r in c.execute("SELECT path FROM work_topics JOIN topics ON id = topic_id WHERE work_id = %s AND state = 'accepted'", (i,))])
-        if w["status"] in ("inbox", "set-aside"): works.set_status(c, i, "dropped")
+def named(c, what, name): return c.execute(f"SELECT * FROM {TABLE[what]} WHERE lower(name) = lower(%s) ORDER BY id LIMIT 1", (str(name or "").strip(),)).fetchone()
+
+def put(c, what, f):
+    """(id, whether it's new). Uses the one already there with the same link or name."""
+    i = links.find(c, what, f.get("url")) or ((n := named(c, what, f.get("name"))) and n["id"])
+    return (i, False) if i else (save(c, what, f), True)
 
 def listed(c, what, topic=None, kind=None, org=None):
     extra = ", o.name org" if what == "source" else ", (SELECT count(*) FROM sources WHERE org_id = p.id) sources"

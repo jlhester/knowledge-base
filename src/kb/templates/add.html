@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% block title %}Add{% endblock %}{% block main %}<h1>Add</h1><form method="post" action="/add">
+<label class="f"><span>Link{{' (optional for actions and organizations)' if what in ('action','org')}}</span><input class="w" name="url" type="text" inputmode="url" autocapitalize="none" autocomplete="off" value="{{url}}" autofocus placeholder="https://"></label>
+<p class="mut">What is it?</p><div class="row">{% for a in ('keep','next','action','org','source') %}<button name="as" value="{{a}}" class="{{'pri' if a==what}}">{{'To read' if a=='keep' else sort_labels[a]}}</button>{% endfor %}</div></form>{% endblock %}
