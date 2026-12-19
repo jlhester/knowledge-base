@@ -270,3 +270,13 @@ def test_topic_menus_are_grouped(vault, monkeypatch):
     h = t.get("/inbox?topic=ai/evals").text; assert '<optgroup label="ai"><option value="ai" >All ai</option>' in h and '<option value="ai/evals" selected>evals</option>' in h
     assert t.post("/tag", data=dict(id=i, picktopic="ai/evals", newtopic=""), headers={"origin": "http://localhost"}, follow_redirects=False).status_code == 303
     assert 'value="ai/evals" checked' in t.get(f"/item/{i}").text
+
+def test_finished_page(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    with db.tx() as c: a, b, d = (W.add(c, f"https://a.org/{x}", x)[0] for x in ("Aa", "Bb", "Dd")); W.edit(c, a, dict(status="read", finished="2026-01-02", rating="4")); W.edit(c, b, dict(status="read", finished="2026-03-04"))
+    h = t.get("/finished").text; assert h.index(">Bb<") < h.index(">Aa<") and ">Dd<" not in h and "Finished Jan 2, 2026" in h and "Rated 4/5" in h
+    post = lambda i, act: t.post("/triage", data=dict(id=i, act=act, back="/finished"), headers={"origin": "http://localhost"}, follow_redirects=False).status_code
+    assert post(d, "read") == 303 and ">Dd<" in t.get("/finished").text and ">Dd<" not in t.get("/inbox").text
+    assert post(a, "keep") == 303 and ">Aa<" in t.get("/to-read").text and ">Aa<" not in t.get("/finished").text

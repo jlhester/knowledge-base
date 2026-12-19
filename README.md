@@ -30,6 +30,7 @@ Obsidian vault ──(one-way sync)──▶ Postgres + pgvector ◀── web p
 
 - **Reading:** see what you're reading, and keep a short Up next list in your own order.
 - **To be read:** everything you've kept. Pick from it to fill Up next.
+- **Finished:** everything you've read, with your ratings and notes.
 - **Triage:** keep or drop imported links in bulk. Keeping one accepts its suggested topics.
 - **Search:** by word and by meaning together, filtered by topic, status or kind, or limited to your own writing.
 - **Topics:** nested, such as `ai-safety/evals`. Rename, merge or remove them in one place.
