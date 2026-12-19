@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block main %}
 <form method="post" action="/add" class="row"><input name="url" type="url" required placeholder="Paste a link to add" aria-label="Link to add" class="grow"><button>Add</button></form>
-<form class="row" style="margin-top:10px">{{tsel(topics, topic)}}<select name="kind" aria-label="Kind"><option value="">Everything</option>{% for k in ('article','video','book') %}<option {{'selected' if k==kind}}>{{k}}</option>{% endfor %}</select><button>Filter</button></form>
+<form class="row" style="margin-top:10px">{{tsel(topics, topic)}}<select name="kind" aria-label="Kind"><option value="">Everything</option>{% for k in ('article','video','book') %}<option {{'selected' if k==kind}}>{{k}}</option>{% endfor %}</select>{{sortsel(sort, "Read soon first")}}<button>Filter</button></form>
 {% if reading %}<h2>Reading now</h2>{% for w in reading %}{{item(w)}}{% endfor %}{% endif %}
 <h2>Up next</h2>{% for w in next %}{{item(w)}}{% else %}<p class="mut">Nothing here yet. <a href="/inbox">Triage some links</a> to fill this list.</p>{% endfor %}
 {% if done %}<h2>Recently finished</h2>{% for w in done %}{{item(w)}}{% endfor %}{% endif %}{% endblock %}

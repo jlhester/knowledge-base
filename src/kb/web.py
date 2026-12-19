@@ -1,4 +1,5 @@
 import contextlib, os, re
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 import httpx
@@ -16,6 +17,11 @@ from .search import search as run_search
 tpl = Jinja2Templates(Path(__file__).parent / "templates")
 tpl.env.filters["host"] = lambda u: (urlsplit(u or "").hostname or "").removeprefix("www.")
 tpl.env.filters["safe_url"] = lambda u: u if (u or "").startswith(("http://", "https://")) else "#"
+def day(d, precision=None): return str(d.year) if precision == "year" else f"{d:%b} {d.day}, {d.year}"
+tpl.env.filters["day"] = day
+SORTS = {"added-new": ("Newest added", "w.added DESC, w.id DESC"), "added-old": ("Oldest added", "w.added, w.id"),
+    "published-new": ("Newest published", "w.published DESC NULLS LAST, w.id"), "published-old": ("Oldest published", "w.published NULLS LAST, w.id")}
+tpl.env.globals["sorts"] = {k: n for k, (n, _) in SORTS.items()}
 tpl.env.filters["q"] = lambda s: quote(s, safe="/")
 def cite(text):
     """Escaped answer text with [n] linked to its source."""
@@ -61,20 +67,20 @@ def all_topics(c): return [t["path"] for t in T.ordered(c)]
 def home(req, c, form):
     topic = req.query_params.get("topic") or None; kind = req.query_params.get("kind") or None
     f = f" AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER})) AND (%(kind)s::text IS NULL OR w.kind = %(kind)s)"
-    a = dict(topic=topic, kind=kind)
-    return "home.html", dict(reading=c.execute(CARD + "WHERE status = 'reading'" + f + " ORDER BY started DESC NULLS LAST", a).fetchall(), topics=all_topics(c), topic=topic, kind=kind,
-        next=c.execute(CARD + "WHERE status = 'to-read'" + f + " ORDER BY priority NULLS LAST, decided_at DESC NULLS LAST, id LIMIT 100", a).fetchall(),
+    a = dict(topic=topic, kind=kind); sort = req.query_params.get("sort"); order = SORTS.get(sort, ("", "priority NULLS LAST, decided_at DESC NULLS LAST, id"))[1]
+    return "home.html", dict(reading=c.execute(CARD + "WHERE status = 'reading'" + f + " ORDER BY started DESC NULLS LAST", a).fetchall(), topics=all_topics(c), topic=topic, kind=kind, sort=sort,
+        next=c.execute(CARD + "WHERE status = 'to-read'" + f + f" ORDER BY {order} LIMIT 100", a).fetchall(),
         done=c.execute(CARD + "WHERE status = 'read'" + f + " ORDER BY finished DESC NULLS LAST LIMIT 10", a).fetchall())
 
 @page
 def inbox(req, c, form):
-    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; st = "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0))
+    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; st = "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0)); sort = g.get("sort") if g.get("sort") in SORTS else None
     H = "regexp_replace(substring(w.url from '://([^/:]+)'), '^www\\.', '')"
     wh = f"WHERE w.status = %(st)s AND (%(host)s::text IS NULL OR {H} = %(host)s) AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER}))"
     a = dict(st=st, host=host, topic=topic, off=n * PAGE)
-    items = c.execute(CARD + wh + f" ORDER BY w.processed_at IS NULL, w.id LIMIT {PAGE} OFFSET %(off)s", a).fetchall(); total = c.execute("SELECT count(*) n FROM works w " + wh, a).fetchone()["n"]
-    link = lambda **k: "/inbox?" + urlencode({x: y for x, y in (dict(topic=topic, site=host, show=st if st != "inbox" else None, page=n or None) | k).items() if y})
-    return "inbox.html", dict(items=items, total=total, st=st, topic=topic, site=host, topics=all_topics(c), prev=link(page=n - 1) if n else None, next=link(page=n + 1) if (n + 1) * PAGE < total else None, url=link(),
+    items = c.execute(CARD + wh + f" ORDER BY {SORTS[sort][1] if sort else 'w.processed_at IS NULL, w.id'} LIMIT {PAGE} OFFSET %(off)s", a).fetchall(); total = c.execute("SELECT count(*) n FROM works w " + wh, a).fetchone()["n"]
+    link = lambda **k: "/inbox?" + urlencode({x: y for x, y in (dict(topic=topic, site=host, show=st if st != "inbox" else None, sort=sort, page=n or None) | k).items() if y})
+    return "inbox.html", dict(items=items, total=total, st=st, sort=sort, topic=topic, site=host, topics=all_topics(c), prev=link(page=n - 1) if n else None, next=link(page=n + 1) if (n + 1) * PAGE < total else None, url=link(),
         sites=c.execute(f"SELECT {H} site, count(*) n FROM works w WHERE status = %s GROUP BY 1 ORDER BY 2 DESC, 1", (st,)).fetchall())
 
 @page
@@ -105,6 +111,10 @@ def work_save(req, c, form):
     c.execute("UPDATE works SET title=%s, priority=%s, rating=%s WHERE id=%s", (str(form["title"]).strip() or w["title"], num("priority"), num("rating"), i))
     for col in ("started", "finished"):  # only when edited by hand, so a status change can set them
         if str(form[col]) != str(w[col] or ""): c.execute(f"UPDATE works SET {col} = %s WHERE id = %s", (form[col] or None, i))
+    pub = str(form.get("published", "")).strip()
+    if pub != (str(w["published"])[:4 if w["published_precision"] == "year" else 10] if w["published"] else ""):
+        if not re.fullmatch(r"(\d{4}(-\d\d-\d\d)?)?", pub): raise ValueError("write the published date as 2026-12-18, or just 2026")
+        c.execute("UPDATE works SET published = %s, published_precision = %s WHERE id = %s", (date.fromisoformat(pub if len(pub) > 4 else pub + "-01-01") if pub else None, ("day" if len(pub) > 4 else "year") if pub else None, i))
     T.replace(c, "work", i, [str(x) for x in form.getlist("topic")])
     names = [x.strip() for x in str(form["authors"]).splitlines() if x.strip()]
     if names != [x["name"] for x in w["creators"] or []]: authors.set_for(c, i, names)

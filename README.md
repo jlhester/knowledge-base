@@ -58,6 +58,8 @@ uv run kb topics add ai-safety/evals "measuring model capabilities and dangerous
 
 To keep it running on Linux, copy `deploy/kb.service` to `~/.config/systemd/user/`, then run `systemctl --user enable --now kb`.
 
+To run the page in Docker too, see [Running in Docker](#running-in-docker).
+
 > **The web page has no login.** Bind it to `127.0.0.1` or a private network such as a [tailnet](https://tailscale.com/docs), never a public address. It refuses unknown hostnames and changes sent from other websites.
 
 ### Importing open tabs from Chrome
@@ -72,6 +74,33 @@ uv run kb import import/kb-import.json
 ```
 
 Mail, shopping, job postings and home pages are set aside for you to check. The running service summarizes the rest one at a time.
+
+## Running in Docker
+
+Each push to `main` tests the code and publishes an image to `ghcr.io/jlhester/knowledge-base`. Add it to your own Compose file:
+
+```yaml
+services:
+  kb:
+    image: ghcr.io/jlhester/knowledge-base:latest
+    environment:
+      TZ: America/New_York
+      KB_DSN: host=kb-db user=kb dbname=kb password=${KB_DB_PASSWORD}
+    volumes:
+      - ./data:/data                            # kb.toml and backups/, writable by user 1000
+      - ~/MyVault/library:/vault/MyVault/library  # only this folder is shared
+    ports: ["127.0.0.1:8110:8110"]
+    depends_on: {kb-db: {condition: service_healthy}}
+    restart: unless-stopped
+  kb-db:
+    image: pgvector/pgvector:pg17
+    environment: {POSTGRES_USER: kb, POSTGRES_DB: kb, POSTGRES_PASSWORD: "${KB_DB_PASSWORD}"}
+    volumes: ["./db:/var/lib/postgresql/data"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U kb"], interval: 5s, retries: 10}
+    restart: unless-stopped
+```
+
+In `data/kb.toml`, set `vault = "/vault/MyVault"` and point `ollama` at a machine the container can reach. Run commands with `docker exec kb kb ...`. On a server without the Obsidian app, [Obsidian Headless](https://github.com/obsidianmd/obsidian-headless) can keep the vault in sync.
 
 ## Commands
 

@@ -3,7 +3,8 @@ import os, tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
-FILE = Path(os.environ.get("KB_CONFIG", ROOT / "kb.toml"))
+DATA = Path(os.environ.get("KB_DATA", ROOT))  # kb.toml, .env and backups/
+FILE = Path(os.environ.get("KB_CONFIG", DATA / "kb.toml"))
 _c = tomllib.loads(FILE.read_text()) if FILE.exists() else {}
 
 VAULT = Path(os.environ.get("KB_VAULT") or _c.get("vault", "~/vault")).expanduser()

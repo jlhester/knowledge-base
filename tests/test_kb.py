@@ -139,3 +139,23 @@ def test_ask_searches_by_any_word(vault, monkeypatch):
 def test_ask_page_escapes():
     from kb.web import cite
     assert cite("<b>x</b> [2]") == '&lt;b&gt;x&lt;/b&gt; <a href="#s2">[2]</a>'
+
+def test_dates(vault, monkeypatch):
+    from datetime import date, datetime
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); today = str(date.today())
+    assert fetch.stated_date("2019/03/17", "2020-05-05") == "2019-03-17" and fetch.stated_date("2021-01-01", "") == "2021"
+    assert fetch.stated_date("", "2019-01-01") == "" == fetch.stated_date("", today) and fetch.stated_date("", "2020-05-05") == "2020-05-05"
+    with db.tx() as c:
+        assert c.execute("SELECT now()::timestamp t").fetchone()["t"].hour in {datetime.now().hour, (datetime.now().hour - 1) % 24}
+        a, b = (W.add(c, f"https://a.org/{x}", x)[0] for x in ("Aaa", "Bbb"))
+        assert str(c.execute("SELECT added FROM works WHERE id = %s", (a,)).fetchone()["added"]) == today
+        c.execute("UPDATE works SET published = '2020-02-03', published_precision = 'day', added = '2024-05-06' WHERE id = %s", (a,))
+    t = TestClient(web.app, base_url="http://localhost"); edit = dict(title="Bbb", status="inbox", priority="", rating="", started="", finished="", authors="")
+    post = lambda p: t.post(f"/item/{b}", data=edit | {"published": p}, headers={"origin": "http://localhost"}, follow_redirects=False).status_code
+    assert post("2021") == 303 and post("last week") == 400 and post("2021-13-40") == 400
+    assert "Published 2021 " in t.get(f"/item/{b}").text.replace("\n", " ")
+    pos = lambda s: (lambda h: h.index(">Aaa<") < h.index(">Bbb<"))(t.get("/inbox?sort=" + s).text)
+    assert pos("published-old") and not pos("published-new") and pos("added-old") and not pos("added-new") and t.get("/inbox?sort=x;drop").status_code == 200
+    h = t.get("/inbox").text; assert "Published Feb 3, 2020" in h and "Added May 6, 2024" in h

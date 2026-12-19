@@ -1,0 +1,8 @@
+# Only what the image needs, so private files can't end up in it
+*
+!src
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+**/__pycache__

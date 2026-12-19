@@ -1,14 +1,14 @@
 """Background work: watch the vault, describe queued links, back up once a day."""
 import gzip, json, logging, os, subprocess, threading, time
 from datetime import date
-import httpx
+import httpx, psycopg
 from watchfiles import watch
 from . import sync, vault as v, works
-from .config import ROOT
-from .db import tx
+from .config import DATA
+from .db import dsn, tx
 
 log = logging.getLogger("kb.service"); stop = threading.Event()
-DB = ROOT / "backups/db"
+DB = DATA / "backups/db"
 
 _syncing = threading.Lock()
 
@@ -43,7 +43,10 @@ def describer():
 def backup():
     """A full database dump, plus a plain-text copy of what only the database knows."""
     DB.mkdir(parents=True, exist_ok=True); d = date.today().isoformat()
-    r = subprocess.run(["docker", "exec", "knowledge-base-db", "pg_dump", "-U", "kb", "-Fc", "kb"], capture_output=True, check=True, timeout=600)
+    if "KB_DSN" in os.environ:  # in a container, or with your own Postgres. The password goes in the environment, not the command line.
+        i = psycopg.conninfo.conninfo_to_dict(dsn()); pw = i.pop("password", ""); cmd = ["pg_dump", "-Fc", "-d", psycopg.conninfo.make_conninfo(**i)]; env = os.environ | {"PGPASSWORD": pw}
+    else: cmd = ["docker", "exec", "knowledge-base-db", "pg_dump", "-U", "kb", "-Fc", "kb"]; env = None
+    r = subprocess.run(cmd, capture_output=True, check=True, timeout=600, env=env)
     if len(r.stdout) < 1000: raise RuntimeError("database dump is suspiciously small")
     tmp = DB / f".{d}.tmp"; tmp.write_bytes(r.stdout); os.replace(tmp, DB / f"{d}.dump")
     with tx() as c:

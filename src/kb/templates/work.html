@@ -12,6 +12,7 @@
 <div class="row"><label class="f"><span>Status</span><select name="status">{% for s in statuses %}<option {{'selected' if s==w.status}}>{{s}}</option>{% endfor %}</select></label>
 <label class="f"><span>Priority</span><select name="priority"><option value="">None</option>{% for n,l in ((1,'Read soon'),(2,'Normal'),(3,'Someday')) %}<option value="{{n}}" {{'selected' if n==w.priority}}>{{l}}</option>{% endfor %}</select></label>
 <label class="f"><span>Rating</span><select name="rating"><option value="">None</option>{% for n in range(1,6) %}<option {{'selected' if n==w.rating}}>{{n}}</option>{% endfor %}</select></label>
+<label class="f"><span>Published</span><input name="published" size="11" placeholder="2026-12-18 or 2026" value="{{(w.published|string)[:4 if w.published_precision=='year' else 10] if w.published else ''}}"></label>
 <label class="f"><span>Started</span><input type="date" name="started" value="{{w.started or ''}}"></label><label class="f"><span>Finished</span><input type="date" name="finished" value="{{w.finished or ''}}"></label></div>
 <label class="f"><span>Authors, one per line</span><textarea name="authors" rows="3">{{(w.creators or [])|map(attribute='name')|join('\n')}}</textarea></label>
 <h2>Topics</h2>{{tcheck(topics, chosen)}}<p><button class="pri">Save</button></p></form></details>{% endblock %}

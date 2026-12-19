@@ -21,7 +21,7 @@ def search_library(query: str, topic: str | None = None, status: str | None = No
 def get_item(item_id: int) -> dict:
     """Everything about one saved item: details, summary, topics, the owner's full notes, and passages in other notes that link to it."""
     with tx() as c:
-        w = c.execute("""SELECT id, kind, title, subtitle, url, publisher, published::text, minutes, status, priority, rating, started::text, finished::text, summary, summary_source, search_terms, problem,
+        w = c.execute("""SELECT id, kind, title, subtitle, url, publisher, published::text, added::text, minutes, status, priority, rating, started::text, finished::text, summary, summary_source, search_terms, problem,
             ARRAY(SELECT name FROM work_creators JOIN creators x ON x.id = creator_id WHERE work_id = w.id ORDER BY position) authors,
             ARRAY(SELECT path FROM work_topics JOIN topics t ON t.id = topic_id WHERE work_id = w.id AND state = 'accepted' ORDER BY 1) topics FROM works w WHERE id = %s""", (item_id,)).fetchone()
         if not w: raise ToolError(f"no item {item_id}")
@@ -40,7 +40,7 @@ def get_note(note_id: int) -> dict:
 def list_items(status: str | None = None, topic: str | None = None, author: str | None = None, limit: int = 50) -> list[dict]:
     """List saved items, such as what's being read, what's next, everything on a topic, or everything by an author (part of a name works)."""
     with tx() as c:
-        return c.execute("""SELECT w.id item_id, w.title, w.kind, w.status, w.url, w.published::text, w.finished::text, w.rating, w.priority FROM works w WHERE w.status NOT IN ('dropped','set-aside')
+        return c.execute("""SELECT w.id item_id, w.title, w.kind, w.status, w.url, w.published::text, w.added::text, w.finished::text, w.rating, w.priority FROM works w WHERE w.status NOT IN ('dropped','set-aside')
             AND (%(s)s::text IS NULL OR w.status = %(s)s)
             AND (%(t)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND x.state = 'accepted' AND (t.path = %(t)s OR starts_with(t.path, %(t)s || '/'))))
             AND (%(a)s::text IS NULL OR EXISTS (SELECT 1 FROM work_creators x JOIN creators cr ON cr.id = x.creator_id WHERE x.work_id = w.id AND strpos(lower(cr.name), lower(%(a)s)) > 0))

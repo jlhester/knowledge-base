@@ -1,4 +1,5 @@
 """Fetch a page without cookies or logins. Text is returned for summarizing and never saved."""
+from datetime import date
 import html, io, ipaddress, json, re, socket
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -90,6 +91,11 @@ def page_authors(doc, s, md):
     if a := [x for x in meta(doc, "author") if not x.startswith("http")]: return a if len(a) > 1 else re.split(r"\s*(?:;|,| and | & )\s*", a[0]) if not re.fullmatch(r"\w+, \w+", a[0]) else a
     return [x.strip() for x in ((md.author if md else "") or "").split(";") if x.strip()]
 
+def stated_date(stated, guess):
+    """Prefer the date a page states. A guess of January 1 or today usually comes from a footer or a clock, so leave it out."""
+    if d := stated[:10].replace("/", "-"): return d[:4] if d.endswith("-01-01") else d
+    return "" if guess.endswith("-01-01") or guess[:10] >= str(date.today()) else guess[:10]
+
 def fetch(url, hint=""):
     url = canonical(url); p = Page(url)
     hint = re.sub(r"^\(\d+\)\s*", "", hint)
@@ -123,7 +129,7 @@ def fetch(url, hint=""):
                 md = trafilatura.extract_metadata(s, default_url=url)
                 p.title = (meta(doc, "citation_title", "og:title") or [md.title if md else ""])[0] or ""
                 p.authors = page_authors(doc, s, md); p.publisher = (meta(doc, "og:site_name") or [(md.sitename if md else "") or ""])[0]
-                p.date = ((meta(doc, "citation_date", "article:published_time") or [(md.date if md else "") or ""])[0])[:10].replace("/", "-")
+                p.date = stated_date((meta(doc, "citation_date", "article:published_time") or [""])[0], (md.date if md else "") or "")
                 p.text = trafilatura.extract(s, include_comments=False) or ""
                 if url.startswith("https://arxiv.org/abs/"):
                     abstract = (meta(doc, "citation_abstract") or [""])[0]
