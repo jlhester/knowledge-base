@@ -13,7 +13,7 @@ READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
 @server.tool(annotations=READ)
 def search_library(query: str, topic: str | None = None, status: str | None = None, kind: str | None = None, only_my_notes: bool = False, limit: int = 10) -> list[dict]:
-    """Search notes and saved items by words and by meaning. kind: article, video, book, idea, blog or project. topic includes its subtopics. The closest matches always come back, so check that they're relevant."""
+    """Search notes and saved items by words and by meaning. kind: article, paper (published research), video, book, idea, blog or project. topic includes its subtopics. The closest matches always come back, so check that they're relevant."""
     with tx() as c: rows = search(c, query, topic, status, kind, "mine" if only_my_notes else None, max(1, min(limit, 30)), any_word=True)
     return [dict(title=r["work_title"] or r["note_title"], kind=r["kind"], status=r["status"], item_id=r["work_id"], note_id=r["note_id"], url=r["url"], origin=r["origin"], heading=r["heading"], text=r["text"][:2000]) for r in rows]
 

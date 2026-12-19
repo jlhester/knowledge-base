@@ -75,11 +75,12 @@ def sync_note(c, rel, force=False):
 
 def index_work(c, wid):
     """One generated passage per item, so it can be found before you've written anything."""
-    w = c.execute("SELECT * FROM works WHERE id = %s", (wid,)).fetchone(); c.execute("DELETE FROM chunks WHERE work_id = %s", (wid,))
-    if w["status"] in ("dropped", "set-aside"): return
+    w = c.execute("SELECT * FROM works WHERE id = %s", (wid,)).fetchone(); old = [(r["heading"], r["text"]) for r in c.execute("SELECT heading, text FROM chunks WHERE work_id = %s", (wid,))]
+    if w["status"] in ("dropped", "set-aside"): c.execute("DELETE FROM chunks WHERE work_id = %s", (wid,)); return
     names = [r["name"] for r in c.execute("SELECT name FROM work_creators JOIN creators ON id = creator_id WHERE work_id = %s ORDER BY position", (wid,))]
     text = "\n".join(x for x in (w["subtitle"], ", ".join(names[:30]), w["summary"], ", ".join(w["search_terms"])) if x) or w["title"]
-    c.execute("INSERT INTO chunks(work_id, heading, text, origin) VALUES (%s,%s,%s,'generated')", (wid, w["title"], text))
+    if old == [(w["title"], text)]: return  # unchanged, so keep its embedding
+    c.execute("DELETE FROM chunks WHERE work_id = %s", (wid,)); c.execute("INSERT INTO chunks(work_id, heading, text, origin) VALUES (%s,%s,%s,'generated')", (wid, w["title"], text))
 
 def sync_all(tx, force=False):
     seen, n = set(), 0

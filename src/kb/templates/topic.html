@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block title %}{{t.path}}{% endblock %}{% block main %}<h1>{{t.path}}</h1><p class="mut">{{t.definition}}</p>
 {% for s in fam %}<a class="chip" href="/topic/{{s.path|q}}">{{s.path}}</a>{% endfor %}
 {% if waiting %}<p><a href="/inbox?topic={{t.path|urlencode}}">{{waiting}} more in triage</a></p>{% endif %}
-{% for name, ks in (('Articles and videos',('article','video')),('Books',('book',))) %}{% set ws = works|selectattr('kind','in',ks)|list %}{% if ws %}<h2>{{name}}</h2>{% for w in ws %}{{item(w, True)}}{% endfor %}{% endif %}{% endfor %}
+{% for name, ks in (('Articles and videos',('article','video')),('Papers',('paper',)),('Books',('book',))) %}{% set ws = works|selectattr('kind','in',ks)|list %}{% if ws %}<h2>{{name}}</h2>{% for w in ws %}{{item(w, True)}}{% endfor %}{% endif %}{% endfor %}
 {% for name, ks in (('Projects',('project',)),('Blog ideas and drafts',('idea','blog')),('Other notes',('note','article','book'))) %}{% set ns = notes|selectattr('kind','in',ks)|list %}{% if ns %}<h2>{{name}}</h2>{% for n in ns %}<div class="item"><a class="t" href="/note/{{n.id}}">{{n.title}}</a></div>{% endfor %}{% endif %}{% endfor %}
 {% if not works and not notes %}<p>Nothing has this topic yet.</p>{% endif %}
 <details><summary>Edit this topic</summary>

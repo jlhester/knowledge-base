@@ -21,6 +21,7 @@ def day(d, precision=None): return str(d.year) if precision == "year" else f"{d:
 tpl.env.filters["day"] = day
 SORTS = {"added-new": ("Newest added", "w.added DESC, w.id DESC"), "added-old": ("Oldest added", "w.added, w.id"),
     "published-new": ("Newest published", "w.published DESC NULLS LAST, w.id"), "published-old": ("Oldest published", "w.published NULLS LAST, w.id")}
+tpl.env.globals["kinds"] = W.KINDS
 tpl.env.globals["sorts"] = {k: n for k, (n, _) in SORTS.items()}
 tpl.env.filters["q"] = lambda s: quote(s, safe="/")
 def cite(text):
@@ -76,13 +77,13 @@ def home(req, c, form):
 
 @page
 def inbox(req, c, form):
-    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; tbr = req.url.path == "/to-read"; st = "to-read" if tbr else "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0)); sort = g.get("sort") if g.get("sort") in SORTS else None
+    g = req.query_params; topic, host = g.get("topic") or None, g.get("site") or None; kind = g.get("kind") or None; tbr = req.url.path == "/to-read"; st = "to-read" if tbr else "set-aside" if g.get("show") == "set-aside" else "inbox"; n = max(0, int(g.get("page") or 0)); sort = g.get("sort") if g.get("sort") in SORTS else None
     H = "regexp_replace(substring(w.url from '://([^/:]+)'), '^www\\.', '')"
-    wh = f"WHERE w.status = %(st)s AND (w.status <> 'to-read' OR w.position IS NULL) AND (%(host)s::text IS NULL OR {H} = %(host)s) AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER}))"
-    a = dict(st=st, host=host, topic=topic, off=n * PAGE)
+    wh = f"WHERE w.status = %(st)s AND (w.status <> 'to-read' OR w.position IS NULL) AND (%(kind)s::text IS NULL OR w.kind = %(kind)s) AND (%(host)s::text IS NULL OR {H} = %(host)s) AND (%(topic)s::text IS NULL OR EXISTS (SELECT 1 FROM work_topics x JOIN topics t ON t.id = x.topic_id WHERE x.work_id = w.id AND {UNDER}))"
+    a = dict(st=st, kind=kind, host=host, topic=topic, off=n * PAGE)
     items = c.execute(CARD + wh + f" ORDER BY {SORTS[sort][1] if sort else 'w.decided_at DESC NULLS LAST, w.id DESC' if tbr else 'w.processed_at IS NULL, w.id'} LIMIT {PAGE} OFFSET %(off)s", a).fetchall(); total = c.execute("SELECT count(*) n FROM works w " + wh, a).fetchone()["n"]
-    link = lambda **k: req.url.path + "?" + urlencode({x: y for x, y in (dict(topic=topic, site=host, show=st if st == "set-aside" else None, sort=sort, page=n or None) | k).items() if y})
-    return "inbox.html", dict(items=items, total=total, st=st, sort=sort, topic=topic, site=host, topics=all_topics(c), prev=link(page=n - 1) if n else None, next=link(page=n + 1) if (n + 1) * PAGE < total else None, url=link(),
+    link = lambda **k: req.url.path + "?" + urlencode({x: y for x, y in (dict(topic=topic, kind=kind, site=host, show=st if st == "set-aside" else None, sort=sort, page=n or None) | k).items() if y})
+    return "inbox.html", dict(items=items, total=total, st=st, kind=kind, sort=sort, topic=topic, site=host, topics=all_topics(c), prev=link(page=n - 1) if n else None, next=link(page=n + 1) if (n + 1) * PAGE < total else None, url=link(),
         sites=c.execute(f"SELECT {H} site, count(*) n FROM works w WHERE status = %s AND (status <> 'to-read' OR position IS NULL) GROUP BY 1 ORDER BY 2 DESC, 1", (st,)).fetchall())
 
 @page
@@ -118,20 +119,15 @@ def work(req, c, form):
 
 @page
 def work_save(req, c, form):
-    i = req.path_params["id"]; w = one(c, i); num = lambda k: int(form[k]) if form.get(k) else None
-    if "only_status" in form: W.set_status(c, i, str(form["only_status"])); return back(form, f"/item/{i}")
-    if form["status"] != w["status"]: W.set_status(c, i, str(form["status"]))
-    c.execute("UPDATE works SET title=%s, rating=%s WHERE id=%s", (str(form["title"]).strip() or w["title"], num("rating"), i))
-    for col in ("started", "finished"):  # only when edited by hand, so a status change can set them
-        if str(form[col]) != str(w[col] or ""): c.execute(f"UPDATE works SET {col} = %s WHERE id = %s", (form[col] or None, i))
-    pub = str(form.get("published", "")).strip()
-    if pub != (str(w["published"])[:4 if w["published_precision"] == "year" else 10] if w["published"] else ""):
-        if not re.fullmatch(r"(\d{4}(-\d\d-\d\d)?)?", pub): raise ValueError("write the published date as 2026-12-18, or just 2026")
-        c.execute("UPDATE works SET published = %s, published_precision = %s WHERE id = %s", (date.fromisoformat(pub if len(pub) > 4 else pub + "-01-01") if pub else None, ("day" if len(pub) > 4 else "year") if pub else None, i))
-    T.replace(c, "work", i, [str(x) for x in form.getlist("topic")])
-    names = [x.strip() for x in str(form["authors"]).splitlines() if x.strip()]
-    if names != [x["name"] for x in w["creators"] or []]: authors.set_for(c, i, names)
-    sync.index_work(c, i); return back(form, f"/item/{i}")
+    i = req.path_params["id"]
+    if "only_status" in form: one(c, i); W.set_status(c, i, str(form["only_status"])); return back(form, f"/item/{i}")
+    new = {k: str(form[k]) for k in W.EDITABLE if k in form and k != "topics"} | {"topics": [str(x) for x in form.getlist("topic")]}
+    if "authors" in new: new["authors"] = new["authors"].splitlines()
+    if "search_terms" in new: new["search_terms"] = new["search_terms"].split(",")
+    W.edit(c, i, new); return back(form, f"/item/{i}")
+
+@page
+def work_delete(req, c, form): W.delete(c, req.path_params["id"]); return RedirectResponse("/", 303)
 
 @page
 def add(req, c, form):
@@ -146,8 +142,11 @@ def add(req, c, form):
 def note(req, c, form):
     n = c.execute("SELECT * FROM notes WHERE id = %s", (req.path_params["id"],)).fetchone()
     if not n: raise ValueError("no such note")
+    if form is not None and form.get("status"):
+        if form["status"] not in W.NOTE_STATUSES: raise ValueError("no such status")
+        c.execute("UPDATE notes SET status = %s WHERE id = %s", (form["status"], n["id"])); return back(form, f"/note/{n['id']}")
     if form is not None: T.replace(c, "note", n["id"], [str(x) for x in form.getlist("topic")]); return back(form, f"/note/{n['id']}")
-    return "note.html", dict(n=n, topics=T.ordered(c), chosen={r["path"] for r in c.execute("SELECT path FROM note_topics JOIN topics ON id = topic_id WHERE note_id = %s", (n["id"],))},
+    return "note.html", dict(n=n, note_statuses=W.NOTE_STATUSES, topics=T.ordered(c), chosen={r["path"] for r in c.execute("SELECT path FROM note_topics JOIN topics ON id = topic_id WHERE note_id = %s", (n["id"],))},
         obsidian=f"obsidian://open?vault={quote(W.v.VAULT.name)}&file={quote(n['path'][:-3], safe='')}")
 
 @page
@@ -156,11 +155,23 @@ def topic_list(req, c, form):
     return "topics.html", dict(topics=T.ordered(c), n=n)
 
 @page
+def tag(req, c, form):
+    """Add a topic to items or a note, creating it if it's new."""
+    p = T.tidy(str(form.get("newtopic", ""))); ids = [int(x) for x in form.getlist("id")]
+    if not p: raise ValueError("type a topic name first")
+    if not ids and not form.get("note"): raise ValueError("select at least one item first")
+    T.ensure(c, p)
+    for i in ids: one(c, i); T.assign(c, "work", i, [p]); sync.index_work(c, i)
+    if form.get("note"): T.assign(c, "note", int(form["note"]), [p])
+    return back(form)
+
+@page
 def topic_edit(req, c, form):
     act, p = str(form.get("act")), str(form.get("topic", "")).strip(); new = str(form.get("new", "")).strip()
-    if act == "add": T.ensure(c, p, str(form.get("definition", "")).strip())
+    if act == "add": T.ensure(c, T.tidy(p), str(form.get("definition", "")).strip())
     elif act == "define": c.execute("UPDATE topics SET definition = %s WHERE path = %s", (str(form.get("definition", "")).strip(), p))
     elif act == "rename":
+        new = T.tidy(new)
         if new in T.definitions(c): raise T.TopicError(f"'{new}' already exists; use merge to combine them")
         T.move(c, p, new); return RedirectResponse("/topic/" + quote(new), 303)
     elif act == "merge":
@@ -217,5 +228,5 @@ async def life(app):
 
 R = Route
 app = Starlette(lifespan=life, middleware=[Middleware(SameSite)], routes=[R("/", home), R("/inbox", inbox), R("/to-read", inbox), R("/triage", triage, methods=["POST"]), R("/item/{id:int}", work), R("/item/{id:int}", work_save, methods=["POST"]),
-    R("/add", add, methods=["POST"]), R("/queue", queue, methods=["POST"]), R("/favicon.svg", icon), R("/apple-touch-icon.png", icon), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
+    R("/item/{id:int}/delete", work_delete, methods=["POST"]), R("/add", add, methods=["POST"]), R("/queue", queue, methods=["POST"]), R("/tag", tag, methods=["POST"]), R("/favicon.svg", icon), R("/apple-touch-icon.png", icon), R("/note/{id:int}", note, methods=["GET", "POST"]), R("/topics", topic_list), R("/topics", topic_edit, methods=["POST"]), R("/topic/{path:path}", topic),
     R("/authors", author_list), R("/author/{id:int}", author, methods=["GET", "POST"]), R("/search", search), R("/ask", ask_page)])

@@ -197,3 +197,66 @@ def test_triage_tab_hides_when_empty(vault, monkeypatch):
     assert not tab() and "show=set-aside" in t.get("/to-read").text
     with db.tx() as c: W.add(c, "https://a.org/z", "Z")
     assert tab()
+
+def test_add_topics(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    assert T.tidy(" AI Safety / What's next? ") == "ai-safety/whats-next" and T.tidy(" / ") == ""
+    (vault / "library/ideas/n.md").write_text("n"); sync.sync_all(db.tx)
+    with db.tx() as c: a, b = (W.add(c, f"https://a.org/{x}", x)[0] for x in "ab"); n = c.execute("SELECT id FROM notes").fetchone()["id"]; T.assign(c, "work", a, ["search"], "suggested")
+    post = lambda **k: t.post("/tag", data=k, headers={"origin": "http://localhost"}, follow_redirects=False).status_code
+    def has(i, what="work"):
+        with db.tx() as c: return {r["path"]: r["state"] for r in c.execute(f"SELECT path, state FROM {what}_topics JOIN topics ON id = topic_id WHERE {what}_id = %s", (i,))}
+    assert post(id=[a, b], newtopic="New Area/Sub topic", back="/inbox") == 303 and has(b) == {"new-area/sub-topic": "accepted"} and has(a) == {"new-area/sub-topic": "accepted", "search": "suggested"}
+    assert post(id=[a], newtopic="Search") == 303 and has(a)["search"] == "accepted" and post(note=n, newtopic="ai") == 303 and has(n, "note") == {"ai": "accepted"}
+    assert post(newtopic="x") == 400 and post(id=[a], newtopic="  ") == 400 and post(id=[a], newtopic="a//b") == 400 and post(id=[999999], newtopic="ghost") == 400
+    with db.tx() as c: assert "ghost" not in T.definitions(c) and "x" not in T.definitions(c)
+    for u in ("/inbox", f"/item/{a}", f"/note/{n}"): assert 'name="newtopic"' in t.get(u).text
+
+def test_papers(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    for u in ("https://arxiv.org/abs/2401.05566", "https://openreview.net/forum?id=a", "https://www.nature.com/articles/s42256-022-00465-9", "https://onlinelibrary.wiley.com/doi/10.1111/papa.12279", "https://link.springer.com/article/10.1007/x", "https://papers.ssrn.com/sol3/papers.cfm?abstract_id=5", "https://www.nber.org/papers/w32487", "https://dl.acm.org/doi/10.1145/1"): assert fetch.PAPERS.match(u), u
+    for u in ("https://arxiv.org/list/cs.AI", "https://www.nature.com/articles/d41586-024-1", "https://openai.com/index/x", "https://blog.org/arxiv.org/abs/1", "https://notarxiv.org/abs/1"): assert not fetch.PAPERS.match(u), u
+    with db.tx() as c:
+        p, a = W.add(c, "https://arxiv.org/abs/2401.05566", "Sleeper")[0], W.add(c, "https://a.org/blog", "Blog")[0]
+        assert [r["kind"] for r in c.execute("SELECT kind FROM works ORDER BY id")] == ["paper", "article"]
+    h = t.get("/inbox?kind=paper").text; assert ">Sleeper</a>" in h and ">Blog</a>" not in h
+    edit = dict(title="Blog", kind="paper", status="inbox", rating="", started="", finished="", authors="", published="")
+    assert t.post(f"/item/{a}", data=edit, headers={"origin": "http://localhost"}, follow_redirects=False).status_code == 303 and ">Blog</a>" in t.get("/inbox?kind=paper").text
+    with db.tx() as c: c.execute("ALTER TABLE works DROP CONSTRAINT works_kind_check"); c.execute("UPDATE works SET kind = 'article'"); c.execute("ALTER TABLE works ADD CONSTRAINT works_kind_check CHECK (kind IN ('article','video','book'))")
+    db.init(); db.init()
+    with db.tx() as c: c.execute("UPDATE works SET kind = 'paper'")
+
+def test_edit_everything(vault, monkeypatch, capsys):
+    import sys
+    from starlette.testclient import TestClient
+    from kb import cli, web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost"); H = {"origin": "http://localhost"}
+    with db.tx() as c: i, j = (W.add(c, f"https://a.org/{x}", x)[0] for x in ("One", "Two")); c.execute("UPDATE works SET summary = 'old', search_terms = '{x}', processed_at = now() WHERE id = %s", (i,))
+    def row(k=None):
+        with db.tx() as c: return cli.details(c, k or i)
+    form = dict(title="One!", subtitle="Sub", url="https://a.org/One", kind="paper", status="read", rating="4", publisher="P", isbn="978-0-19", minutes="12", published="2020", added="2024-01-02", started="2024-01-03", finished="2024-01-04", authors="Ann A\nBob B", summary="new  words\r\nhere", search_terms="a, b ,", topic=["search"])
+    save = lambda **k: t.post(f"/item/{i}", data=form | k, headers=H, follow_redirects=False).status_code
+    assert save() == 303; w = row()
+    assert [str(w[k]) for k in ("title", "subtitle", "kind", "status", "rating", "publisher", "isbn", "minutes", "added", "started", "finished")] == ["One!", "Sub", "paper", "read", "4", "P", "978019", "12", "2024-01-02", "2024-01-03", "2024-01-04"]
+    assert w["summary"] == "new  words\nhere" and w["search_terms"] == ["a", "b"] and w["authors"] == ["Ann A", "Bob B"] and w["topics"] == ["search"] and w["published"] == 2020 and "Edited by you" in t.get(f"/item/{i}").text
+    for bad in (dict(rating="9"), dict(minutes="x"), dict(added=""), dict(title=" "), dict(url="https://a.org/Two"), dict(url="ftp://x"), dict(kind="zine"), dict(status="lost"), dict(started="soon")): assert save(**bad) == 400, bad
+    assert row() == w
+    P = fetch.Page("https://a.org/One", title="Fetched", text="words " * 300, words=300, date="2019-01-02", publisher="Other", authors=["Someone Else"])  # reading the page again keeps your edits
+    monkeypatch.setattr(fetch, "fetch", lambda *a: P); monkeypatch.setattr(llm, "describe", lambda *a: dict(title="", summary="generated", search_terms=["g"], topics=["ai"], new_topics=[], scores={}, partial=False))
+    W.process(db.tx, i); r = row(); assert {k: r[k] for k in W.EDITABLE} == {k: w[k] for k in W.EDITABLE}
+    W.process(db.tx, j); r = row(j); assert (r["title"], r["summary"], r["publisher"], r["authors"], r["topics"]) == ("Fetched", "generated", "Other", ["Someone Else"], ["ai"])
+    def kb(*a): monkeypatch.setattr(sys, "argv", ["kb", *a]); monkeypatch.setattr(db, "close", lambda: None); cli.main(); return capsys.readouterr().out
+    out = kb("set", "fetched", "rating=5", "topics+=search", "authors=Cy C; Dee D", "type=video"); r = row(j); assert r["rating"] == 5 and r["topics"] == ["ai", "search"] and r["authors"] == ["Cy C", "Dee D"] and r["kind"] == "video" and "Cy C; Dee D" in out
+    for bad in (("set", str(j), "rating"), ("set", str(j), "colour=red"), ("set", str(j), "topics+=nope"), ("delete", str(j))):
+        with pytest.raises(SystemExit): kb(*bad)
+    assert kb("show", str(j)).count("video") == 1 and "deleted" in kb("delete", str(j), "--yes")
+    (vault / "library/articles/One.md").write_text(f"---\nkb: {i}\n---\nhi"); (vault / "library/blogs/B.md").write_text("b"); sync.sync_all(db.tx)
+    assert t.post(f"/item/{i}/delete", headers=H).status_code == 400
+    with db.tx() as c: n = c.execute("SELECT id FROM notes WHERE kind = 'blog'").fetchone()["id"]
+    assert t.post(f"/note/{n}", data=dict(status="draft"), headers=H, follow_redirects=False).status_code == 303
+    (vault / "library/blogs/B.md").write_text("b2"); sync.sync_all(db.tx)
+    with db.tx() as c: assert c.execute("SELECT status FROM notes WHERE id = %s", (n,)).fetchone()["status"] == "draft"

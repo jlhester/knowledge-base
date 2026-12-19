@@ -34,7 +34,12 @@ def guard(req):
 
 @dataclass
 class Page:
-    url: str; title: str = ""; authors: list = field(default_factory=list); publisher: str = ""; head: str = ""; date: str = ""; text: str = ""; words: int = 0; problem: str = ""; video: bool = False; minutes: int = 0; untitled: bool = False
+    url: str; title: str = ""; authors: list = field(default_factory=list); publisher: str = ""; head: str = ""; date: str = ""; text: str = ""; words: int = 0; problem: str = ""; video: bool = False; minutes: int = 0; untitled: bool = False; paper: bool = False
+
+PAPERS = re.compile(r"""^https?://(www\.|papers\.|link\.|dl\.)?(
+    arxiv\.org/(abs|pdf|html)/ | openreview\.net/(forum|pdf) | doi\.org/10\. | ssrn\.com/(sol3|abstract) | nber\.org/papers/ | aclanthology\.org/\d | (bio|med)rxiv\.org/content/
+  | nature\.com/articles/s\d | springer\.com/(article|chapter)/ | science\.org/doi/ | pnas\.org/doi/ | acm\.org/doi/ | (\w+\.)?wiley\.com/doi/ | sciencedirect\.com/science/article/
+  | ieeexplore\.ieee\.org/(abstract/)?document/ | jmlr\.org/papers/ | proceedings\.mlr\.press/v | (proceedings|papers)\.(neurips|nips)\.cc/paper )""", re.X | re.I)
 
 def client():
     return httpx.Client(follow_redirects=True, timeout=45, trust_env=False, event_hooks={"request": [guard]},
@@ -129,6 +134,7 @@ def fetch(url, hint=""):
                 md = trafilatura.extract_metadata(s, default_url=url)
                 p.title = (meta(doc, "citation_title", "og:title") or [md.title if md else ""])[0] or ""
                 p.authors = page_authors(doc, s, md); p.publisher = (meta(doc, "og:site_name") or [(md.sitename if md else "") or ""])[0]
+                p.paper = bool(meta(doc, "citation_title") and meta(doc, "citation_journal_title", "citation_conference_title", "citation_arxiv_id", "citation_doi"))
                 p.date = stated_date((meta(doc, "citation_date", "article:published_time") or [""])[0], (md.date if md else "") or "")
                 p.text = trafilatura.extract(s, include_comments=False) or ""
                 if url.startswith("https://arxiv.org/abs/"):

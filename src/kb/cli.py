@@ -22,14 +22,50 @@ def topics_cmd(a):
 
 def find(c, q):
     if q.isdigit(): return c.execute("SELECT * FROM works WHERE id = %s", (int(q),)).fetchall()
-    return c.execute("SELECT * FROM works WHERE title ILIKE %s AND status NOT IN ('dropped','set-aside') ORDER BY status =  title LIMIT 10", (f"%{q}%",)).fetchall()
+    return c.execute("SELECT * FROM works WHERE lower(title) = lower(%s)", (q,)).fetchall() or c.execute("SELECT * FROM works WHERE strpos(lower(title), lower(%s)) > 0 ORDER BY status IN ('dropped','set-aside'), title LIMIT 10", (q,)).fetchall()
+
+def pick(c, q):
+    r = find(c, q)
+    if len(r) != 1: print("\n".join(f"{w['id']:>5}  {w['status']:<10} {w['title']}" for w in r) or "nothing matches"); sys.exit("kb: give the number of the one you want" if r else 1)
+    return r[0]
+
+LISTS = {"authors": ";", "topics": ",", "search_terms": ","}; ALSO = {"link": "url", "type": "kind", "terms": "search_terms", "author": "authors", "topic": "topics", "tags": "topics"}
+
+def details(c, i):
+    w = dict(c.execute("SELECT * FROM works WHERE id = %s", (i,)).fetchone())
+    w["authors"] = [r["name"] for r in c.execute("SELECT name FROM work_creators JOIN creators ON id = creator_id WHERE work_id = %s ORDER BY position", (i,))]
+    w["topics"] = [r["path"] for r in c.execute("SELECT path FROM work_topics JOIN topics ON id = topic_id WHERE work_id = %s ORDER BY 1", (i,))]
+    if w["published_precision"] == "year": w["published"] = w["published"].year
+    return w
+
+def show_cmd(a):
+    with tx() as c:
+        w = details(c, pick(c, " ".join(a.item))["id"]); print(f"{'number':<13} {w['id']}")
+        for k in works.EDITABLE: print(f"{k:<13} {(LISTS[k] + ' ').join(w[k]) if k in LISTS else '' if w[k] is None else w[k]}")
+        if w["position"]: print(f"{'up next':<13} {w['position']}")
+
+def set_cmd(a):
+    with tx() as c:
+        w = details(c, pick(c, a.item)["id"]); new = {}
+        for x in a.changes:
+            k, eq, y = x.partition("="); more = k.endswith("+"); k = k.rstrip("+").strip().lower().replace("-", "_"); k = ALSO.get(k, k)
+            if not eq: sys.exit(f"kb: write changes as field=value, not '{x}'")
+            if more and k not in LISTS: sys.exit("kb: += only works for authors, topics and search_terms")
+            new[k] = (new.get(k, w[k]) if more else []) + y.split(LISTS[k]) if k in LISTS else y
+        works.edit(c, w["id"], new)
+    a.item = [str(w["id"])]; show_cmd(a)
+
+def delete_cmd(a):
+    with tx() as c:
+        w = pick(c, " ".join(a.item))
+        if not a.yes: sys.exit(f"kb: this would delete {w['id']}, {w['title']}, for good. Add --yes to do it")
+        works.delete(c, w["id"]); print("deleted", w["title"])
 
 def note_cmd(a):
     with tx() as c:
-        r = find(c, " ".join(a.item))
-        if len(r) != 1: print("\n".join(f"{w['id']:>5}  {w['status']:<10} {w['title']}" for w in r) or "nothing matches"); sys.exit("kb: give the number of the one you want" if r else 1)
-        if r[0]["status"] != "read": works.set_status(c, r[0]["id"], "reading")
-        print(works.create_note(c, r[0]))
+        w = pick(c, " ".join(a.item))
+        if w["status"] != "read": works.set_status(c, w["id"], "reading")
+        print(works.create_note(c, w))
 
 def search_cmd(a):
     from .search import search
@@ -57,6 +93,9 @@ def main():
     def cmd(n, f, h): s = sub.add_parser(n, help=h); s.set_defaults(f=f); return s
     cmd("add", add_cmd, "add links to your reading list").add_argument("urls", nargs="+")
     cmd("note", note_cmd, "create or find the note for an item").add_argument("item", nargs="+")
+    cmd("show", show_cmd, "show an item's details").add_argument("item", nargs="+")
+    s = cmd("set", set_cmd, "change an item's details"); s.add_argument("item", help="number, or part of the title in quotes"); s.add_argument("changes", nargs="+", metavar="field=value", help="fields: " + ", ".join(works.EDITABLE) + ". Use += to add to a list. Separate authors with ;")
+    s = cmd("delete", delete_cmd, "delete an item for good"); s.add_argument("item", nargs="+"); s.add_argument("--yes", action="store_true")
     s = cmd("search", search_cmd, "search everything"); s.add_argument("query", nargs="+"); s.add_argument("--mine", action="store_true", help="only your own writing"); s.add_argument("--limit", type=int, default=10)
     for x in ("topic", "status", "kind"): s.add_argument("--" + x)
     s = cmd("ask", ask_cmd, "ask a question, answered from your library by the local model"); s.add_argument("question", nargs="+"); s.add_argument("--topic"); s.add_argument("--mine", action="store_true", help="only use your own writing")
@@ -84,5 +123,5 @@ def main():
     x = ts.add_parser("remove"); x.add_argument("topic"); x.add_argument("--with-subtopics", action="store_true")
     a = ap.parse_args()
     try: a.f(a)
-    except T.TopicError as e: sys.exit(f"kb: {e}")
+    except ValueError as e: sys.exit(f"kb: {e}")
     finally: db.close()

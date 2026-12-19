@@ -108,6 +108,9 @@ In `data/kb.toml`, set `vault = "/vault/MyVault"` and point `ollama` at a machin
 ```sh
 uv run kb add <url>                 # add to your reading list
 uv run kb note "part of a title"    # create or find the note for an item
+uv run kb show "part of a title"    # an item's details
+uv run kb set 142 rating=4 kind=paper topics+=ai-safety/evals
+uv run kb delete 142 --yes          # for good; dropping an item keeps a record
 uv run kb ask "what is ...?"        # answered from your library, with sources
 uv run kb search "reward hacking"   # add --mine for only your own writing
 uv run kb topics list               # also: add, define, rename, merge, remove, resuggest

@@ -2,6 +2,10 @@ import re
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)*")
 class TopicError(ValueError): pass
 
+def tidy(name):
+    """What someone types, as a topic name: 'AI Safety / Honesty' becomes ai-safety/honesty."""
+    return "/".join(re.sub(r"[^a-z0-9]+", "-", p.replace("'", "").replace("’", "").lower()).strip("-") for p in name.strip().strip("/").split("/"))
+
 def definitions(c): return {r["path"]: r["definition"] for r in ordered(c)}
 
 def ordered(c):

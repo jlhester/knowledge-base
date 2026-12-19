@@ -6,6 +6,7 @@ import httpx
 from . import authors, config, fetch, llm, sync, topics, vault as v
 
 log = logging.getLogger("kb.works")
+KINDS = ("article", "paper", "video", "book")
 STATUSES = ("inbox", "to-read", "reading", "read", "dropped", "set-aside")
 NOT_ARTICLES = [(r"(^|\.)(mail|calendar|meet|photos|accounts?)\.google\.com$|(^|\.)proton\.(me|com)$", "mail, calendar or photos"),
     (r"^docs\.google\.com$|airtable\.com$|^forms\.", "private document or form"), (r"^(www\.)?google\.com$", "search"),
@@ -35,7 +36,7 @@ def add(c, url, title="", status="inbox", triage=False):
     if r: return r["id"], False
     why = not_article(u) if triage else None
     r = c.execute("INSERT INTO works(kind, title, url, status, problem) VALUES (%s,%s,%s,%s,%s) RETURNING id",
-        ("video" if "youtube.com/watch" in u else "article", title or u, u, "set-aside" if why else status, why)).fetchone()
+        ("video" if "youtube.com/watch" in u else "paper" if fetch.PAPERS.match(u) else "article", title or u, u, "set-aside" if why else status, why)).fetchone()
     return r["id"], True
 
 def import_bookmarks(c, path):
@@ -75,15 +76,20 @@ def process(tx, wid):
         if re.fullmatch(r"(19|20)\d\d", p.date): pub, prec = date(int(p.date), 1, 1), "year"
     with tx() as c:
         src = None if not d else "the video's description" if p.video else "the start and end of a long text" if d["partial"] else "the full text"
-        c.execute("""UPDATE works SET title=%s, publisher=%s, published=coalesce(%s, published), published_precision=coalesce(%s, published_precision), minutes=%s, summary=%s, summary_source=%s,
-            search_terms=%s, scores=%s, proposed_topic=%s, problem=%s, processed_at=now() WHERE id=%s""",
-            (title.replace("\0", ""), p.publisher or None, pub, prec, p.minutes or (max(1, round(p.words / 230)) if p.text else None), d and d["summary"], src, d["search_terms"] if d else [],
-             json.dumps(d["scores"]) if d else None, (d["new_topics"] or [None])[0] if d else None, p.problem or None, wid))
-        names, org = who(c, p)
+        new = dict(title=title.replace("\0", ""), publisher=p.publisher or None, minutes=p.minutes or (max(1, round(p.words / 230)) if p.text else None), summary=d and d["summary"], summary_source=src,
+            search_terms=d["search_terms"] if d else [], scores=json.dumps(d["scores"]) if d else None, proposed_topic=(d["new_topics"] or [None])[0] if d else None, problem=p.problem or None)
+        if pub: new |= dict(published=pub, published_precision=prec)
+        if p.paper and w["kind"] == "article": new["kind"] = "paper"
+        kept = set(c.execute("SELECT edited FROM works WHERE id = %s FOR UPDATE", (wid,)).fetchone()["edited"])
+        if "published" in kept: kept.add("published_precision")
+        if "summary" in kept: kept.add("summary_source")
+        new = {k: x for k, x in new.items() if k not in kept}
+        c.execute(f"UPDATE works SET {', '.join(k + ' = %s' for k in new)}, processed_at = now() WHERE id = %s", (*new.values(), wid))
+        names, org = ([], False) if "authors" in kept else who(c, p)
         if names:
             authors.set_for(c, wid, names)
             if org: c.execute("UPDATE creators SET kind = 'organization' FROM work_creators WHERE creator_id = id AND work_id = %s", (wid,))
-        if d:
+        if d and "topics" not in kept:
             c.execute("DELETE FROM work_topics WHERE work_id = %s AND state = 'suggested'", (wid,)); state = c.execute("SELECT CASE WHEN status = 'inbox' THEN 'suggested' ELSE 'accepted' END s FROM works WHERE id = %s", (wid,)).fetchone()["s"]
             topics.assign(c, "work", wid, d["topics"], state)
         sync.index_work(c, wid)
@@ -129,6 +135,62 @@ def set_status(c, wid, status):
         c.execute("UPDATE work_topics SET state = 'accepted' WHERE work_id = %s", (wid,))
     if status in ("to-read", "reading", "read", "inbox") and old == "set-aside": c.execute("UPDATE works SET problem = NULL WHERE id = %s", (wid,))
     sync.index_work(c, wid)
+
+EDITABLE = ("title", "subtitle", "url", "kind", "status", "rating", "publisher", "isbn", "minutes", "published", "added", "started", "finished", "authors", "topics", "summary", "search_terms")
+
+def _day(k, x):
+    try: return date.fromisoformat(x)
+    except ValueError: raise ValueError(f"write the {k} date as 2026-12-18") from None
+
+def _number(k, x, lo, hi):
+    if not x.isdigit() or not lo <= int(x) <= hi: raise ValueError(f"{k} must be a number from {lo} to {hi}")
+    return int(x)
+
+def edit(c, wid, new):
+    """Change any of an item's details. Values are text, or lists for authors, topics and search terms. Empty clears a field."""
+    w = c.execute("SELECT * FROM works WHERE id = %s FOR UPDATE", (wid,)).fetchone()
+    if not w: raise ValueError("no such item")
+    if bad := set(new) - set(EDITABLE): raise ValueError(f"can't set {', '.join(sorted(bad))}; the fields are {', '.join(EDITABLE)}")
+    new = {k: [y.strip() for y in x if y.strip()] if isinstance(x, (list, tuple)) else re.sub(r"\r\n?", "\n", x).strip() for k, x in new.items()}; put, done = {}, []
+    if new.get("status", w["status"]) != w["status"]: set_status(c, wid, new["status"])  # first, so dates given here win over the ones it sets
+    for k, x in new.items():
+        if k == "status": continue
+        if k == "authors":
+            if x != [r["name"] for r in c.execute("SELECT name FROM work_creators JOIN creators ON id = creator_id WHERE work_id = %s ORDER BY position", (wid,))]: authors.set_for(c, wid, x); done.append(k)
+            continue
+        if k == "topics":
+            if set(x) != {r["path"] for r in c.execute("SELECT path FROM work_topics JOIN topics ON id = topic_id WHERE work_id = %s", (wid,))}: done.append(k)
+            topics.replace(c, "work", wid, x); continue
+        if k == "published":
+            if x == (str(w[k])[:4 if w["published_precision"] == "year" else 10] if w[k] else ""): continue
+            year = re.fullmatch(r"\d{4}", x)
+            if x and not year and not re.fullmatch(r"\d{4}-\d\d-\d\d", x): raise ValueError("write the published date as 2026-12-18, or just 2026")
+            put |= dict(published=_day(k, x + "-01-01" if year else x) if x else None, published_precision=("year" if year else "day") if x else None); done.append(k); continue
+        if k in ("title", "kind", "added") and not x: raise ValueError(f"{k} can't be empty")
+        if k == "kind" and x not in KINDS: raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+        if k in ("added", "started", "finished"): x = _day(k, x) if x else None
+        elif k == "rating": x = _number(k, x, 1, 5) if x else None
+        elif k == "minutes": x = _number(k, x, 1, 100000) if x else None
+        elif k == "url":
+            if x and not x.startswith(("http://", "https://")): raise ValueError("the link must start with http")
+            if not x and w["kind"] != "book": raise ValueError("the link can't be empty")
+            x = fetch.canonical(x) if x and x != w["url"] else x or None
+            if x and x != w["url"]:
+                if r := c.execute("SELECT id, title FROM works WHERE url = %s AND id <> %s", (x, wid)).fetchone(): raise ValueError(f"that link is already item {r['id']}, {r['title']}")
+                if not w["summary"] and new.get("kind", w["kind"]) != "book": put |= dict(processed_at=None, problem=None)  # nothing read yet, so try the new page
+        elif k == "isbn":
+            x = re.sub(r"[\s-]", "", x) or None
+            if x and (r := c.execute("SELECT id, title FROM works WHERE isbn = %s AND id <> %s", (x, wid)).fetchone()): raise ValueError(f"that ISBN is already item {r['id']}, {r['title']}")
+        elif k != "search_terms": x = x or None
+        if x != w[k]: put[k] = x; done.append(k)
+    c.execute(f"UPDATE works SET {''.join(k + ' = %s, ' for k in put)} edited = ARRAY(SELECT DISTINCT unnest(edited || %s::text[])) WHERE id = %s", (*put.values(), done, wid))
+    sync.index_work(c, wid)
+
+def delete(c, wid):
+    if n := note_for(c, wid): raise ValueError(f"it has a note ({n['path']}). Delete or move that in Obsidian first, or drop the item instead")
+    if not c.execute("DELETE FROM works WHERE id = %s", (wid,)).rowcount: raise ValueError("no such item")
+
+NOTE_STATUSES = ("idea", "draft", "published")
 
 def note_for(c, wid): return c.execute("SELECT * FROM notes WHERE work_id = %s AND deleted_at IS NULL ORDER BY id LIMIT 1", (wid,)).fetchone()
 

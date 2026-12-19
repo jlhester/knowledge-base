@@ -2,7 +2,7 @@ CREATE EXTENSION IF NOT EXISTS vector;
 -- Things other people made. Owned by this database.
 CREATE TABLE IF NOT EXISTS works (
   id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  kind text NOT NULL DEFAULT 'article' CHECK (kind IN ('article','video','book')),
+  kind text NOT NULL DEFAULT 'article' CHECK (kind IN ('article','paper','video','book')),
   title text NOT NULL, subtitle text, url text UNIQUE, isbn text UNIQUE, publisher text,
   published date, published_precision text CHECK (published_precision IN ('day','year')), minutes int,
   status text NOT NULL DEFAULT 'inbox' CHECK (status IN ('inbox','to-read','reading','read','dropped','set-aside')),
@@ -13,6 +13,13 @@ CREATE TABLE IF NOT EXISTS works (
 CREATE INDEX IF NOT EXISTS works_status ON works(status);
 -- Your order for Up next. A to-read item without a position is in To be read. (priority is no longer used.)
 ALTER TABLE works ADD COLUMN IF NOT EXISTS position int;
+-- Fields you changed by hand, which fetching a page again leaves alone.
+ALTER TABLE works ADD COLUMN IF NOT EXISTS edited text[] NOT NULL DEFAULT '{}';
+DO $$ BEGIN  -- databases made before papers had their own kind
+  IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'works_kind_check')) NOT LIKE '%paper%' THEN
+    ALTER TABLE works DROP CONSTRAINT works_kind_check, ADD CONSTRAINT works_kind_check CHECK (kind IN ('article','paper','video','book'));
+  END IF;
+END $$;
 -- Your files. A copy of the vault's library/ folder, apart from topics and status on ideas and drafts.
 CREATE TABLE IF NOT EXISTS notes (
   id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
