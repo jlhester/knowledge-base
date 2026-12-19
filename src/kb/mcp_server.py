@@ -49,7 +49,7 @@ def list_items(status: str | None = None, topic: str | None = None, author: str 
 @server.tool(annotations=READ)
 def list_actions(closed: bool = False) -> list[dict]:
     """Things the owner means to do, such as applications and projects, soonest deadline first. closed: the ones done or decided against."""
-    with tx() as c: return [dict(what=a["what"], type=a["kind"], status=a["status"], due=a["due"] and str(a["due"]), item_id=a["work_id"], item=a["title"], url=a["url"]) for a in A.listed(c, closed=closed)]
+    with tx() as c: return [dict(what=a["what"], type=a["kind"], status=a["status"], note=a["note"], due=a["due"] and str(a["due"]), item_id=a["work_id"], item=a["title"], url=a["url"]) for a in A.listed(c, closed=closed)]
 
 @server.tool(annotations=READ)
 def list_topics() -> list[dict]:

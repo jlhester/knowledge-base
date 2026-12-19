@@ -328,7 +328,7 @@ def test_actions(vault, monkeypatch, capsys):
     for bad in (dict(what=" ", kind="build"), dict(what="x", kind="nap"), dict(what="x", kind="build", due="soon"), dict(what="x", kind="build", work=99999)): assert post("/actions", **bad) == 400, bad
     h = t.get("/").text; assert "Due soon" in h and "Overdue" in h and "<b>Far</b>" not in h
     with db.tx() as c: one = {r["what"]: r["id"] for r in c.execute("SELECT id, what FROM actions")}
-    assert post(f"/action/{one['Old']}", act="done") == 303 and "Old" not in acts() and acts(closed=True) == ["Old"] and "<b>Old</b>" in t.get("/actions?show=closed").text
+    assert post(f"/action/{one['Old']}", act="done") == 303 and "Old" not in acts() and acts(closed=True) == ["Old"] and "<b>Old</b>" in t.get("/actions?show=done").text
     assert post(f"/action/{one['Old']}", act="todo") == 303 and "Old" in acts() and post(f"/action/{one['Old']}", act="nap") == 400 and post("/action/99999", act="done") == 400
     assert post(f"/action/{one['Far']}", act="save", what="Near", kind="apply", due="", status="doing") == 303 and "Near" in acts(kind="apply")
     assert "<b>Build it</b>" in t.get(f"/item/{b}").text and post(f"/action/{one['Build it']}", act="delete") == 303 and status(b) == "inbox"
@@ -336,3 +336,19 @@ def test_actions(vault, monkeypatch, capsys):
     with db.tx() as c: W.delete(c, a)
     assert "Fellow" in acts()
     monkeypatch.setattr(sys, "argv", ["kb", "todo", "Call", "Sam", "--due", soon]); monkeypatch.setattr(db, "close", lambda: None); cli.main(); assert f"{soon}  other  Call Sam" in capsys.readouterr().out
+
+def test_action_notes_and_deciding_against(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import actions as X, web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost")
+    post = lambda u, **k: t.post(u, data=k, headers={"origin": "http://localhost"}, follow_redirects=False).status_code
+    def row(i):
+        with db.tx() as c: return X.get(c, i)
+    with db.tx() as c: a, b = X.add(c, "Residency", "apply"), X.add(c, "Essay", "other", note=" draft <b> ")
+    assert row(a)["note"] is None and row(b)["note"] == "draft <b>" and "draft &lt;b&gt;" in t.get("/actions").text
+    assert post(f"/action/{a}", act="dropped", note="Can't relocate") == 303 and post(f"/action/{b}", act="done", note="ignored") == 303 and row(b)["note"] == "draft <b>"
+    no, yes = t.get("/actions?show=dropped").text, t.get("/actions?show=done").text
+    assert "<b>Residency</b>" in no and "Can&#39;t relocate" in no and "<b>Essay</b>" not in no and "<b>Essay</b>" in yes and "<b>Residency</b>" not in yes
+    with db.tx() as c: assert len(X.listed(c, closed=True)) == 2 and X.listed(c) == []
+    assert post(f"/action/{a}", act="todo") == 303 and row(a)["note"] == "Can't relocate" and row(a)["closed"] is None
+    assert post(f"/action/{a}", act="save", what="Residency", kind="apply", due="", status="todo", note="") == 303 and row(a)["note"] is None

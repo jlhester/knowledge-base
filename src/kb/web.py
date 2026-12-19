@@ -186,16 +186,16 @@ def tag(req, c, form):
 
 @page
 def action_list(req, c, form):
-    if form is not None: A.add(c, form.get("what", ""), form.get("kind", ""), form.get("due", ""), int(form["work"]) if form.get("work") else None); return back(form, "/actions")
-    g = req.query_params; kind = g.get("kind") if g.get("kind") in A.KINDS else None; closed = g.get("show") == "closed"
-    return "actions.html", dict(rows=A.listed(c, kind, closed), kind=kind, closed=closed, url="/actions?" + urlencode({k: x for k, x in dict(kind=kind, show="closed" if closed else None).items() if x}))
+    if form is not None: A.add(c, form.get("what", ""), form.get("kind", ""), form.get("due", ""), int(form["work"]) if form.get("work") else None, form.get("note", "")); return back(form, "/actions")
+    g = req.query_params; kind = g.get("kind") if g.get("kind") in A.KINDS else None; closed = g.get("show") if g.get("show") in ("done", "dropped") else None
+    return "actions.html", dict(rows=A.listed(c, kind, closed), kind=kind, closed=closed, url="/actions?" + urlencode({k: x for k, x in dict(kind=kind, show=closed).items() if x}))
 
 @page
 def action_save(req, c, form):
     i = req.path_params["id"]; act = form.get("act")
     if act == "delete": A.delete(c, i)
-    elif act == "save": A.edit(c, i, form.get("what", ""), form.get("kind", ""), form.get("due", "")); A.set_status(c, i, str(form.get("status")))
-    else: A.set_status(c, i, str(act))
+    elif act == "save": A.edit(c, i, form.get("what", ""), form.get("kind", ""), form.get("due", ""), form.get("note", "")); A.set_status(c, i, str(form.get("status")))
+    else: A.set_status(c, i, str(act), form.get("note") if act == "dropped" else None)
     return back(form, "/actions")
 
 @page

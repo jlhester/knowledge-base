@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS actions (
   kind text NOT NULL DEFAULT 'other', what text NOT NULL, due date,
   status text NOT NULL DEFAULT 'todo' CHECK (status IN ('todo','doing','done','dropped')),
   added date NOT NULL DEFAULT current_date, closed date);
+ALTER TABLE actions ADD COLUMN IF NOT EXISTS note text;  -- such as why you decided against it
 CREATE INDEX IF NOT EXISTS actions_work ON actions(work_id);
 -- Your files. A copy of the vault's library/ folder, apart from topics and status on ideas and drafts.
 CREATE TABLE IF NOT EXISTS notes (
