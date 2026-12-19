@@ -125,11 +125,18 @@ def work(req, c, form):
     return "work.html", dict(w=w, note=W.note_for(c, w["id"]), obsidian=W.obsidian(c, w), topics=T.ordered(c), statuses=W.STATUSES, chosen={t["path"] for t in w["topics"] or []},
         mentions=c.execute("SELECT m.*, n.title, n.id nid FROM mentions m JOIN notes n ON n.id = note_id WHERE m.work_id = %s ORDER BY n.title, m.position", (w["id"],)).fetchall())
 
+def picked(c, form):
+    """Ticked topics, plus a new one if its name was typed in."""
+    new = T.tidy(str(form.get("newtopic") or ""))
+    if new: T.ensure(c, new)
+    return list(dict.fromkeys([str(x) for x in form.getlist("topic")] + ([new] if new else [])))
+
 @page
 def work_save(req, c, form):
     i = req.path_params["id"]
     if "only_status" in form: one(c, i); W.set_status(c, i, str(form["only_status"])); return back(form, f"/item/{i}")
-    new = {k: str(form[k]) for k in W.EDITABLE if k in form and k != "topics"} | {"topics": [str(x) for x in form.getlist("topic")]}
+    new = {k: str(form[k]) for k in W.EDITABLE if k in form and k != "topics"}
+    if "set_topics" in form: new["topics"] = picked(c, form)
     if "authors" in new: new["authors"] = new["authors"].splitlines()
     if "search_terms" in new: new["search_terms"] = new["search_terms"].split(",")
     W.edit(c, i, new); return back(form, f"/item/{i}")
@@ -153,7 +160,7 @@ def note(req, c, form):
     if form is not None and form.get("status"):
         if form["status"] not in W.NOTE_STATUSES: raise ValueError("no such status")
         c.execute("UPDATE notes SET status = %s WHERE id = %s", (form["status"], n["id"])); return back(form, f"/note/{n['id']}")
-    if form is not None: T.replace(c, "note", n["id"], [str(x) for x in form.getlist("topic")]); return back(form, f"/note/{n['id']}")
+    if form is not None: T.replace(c, "note", n["id"], picked(c, form)); return back(form, f"/note/{n['id']}")
     return "note.html", dict(n=n, note_statuses=W.NOTE_STATUSES, topics=T.ordered(c), chosen={r["path"] for r in c.execute("SELECT path FROM note_topics JOIN topics ON id = topic_id WHERE note_id = %s", (n["id"],))},
         obsidian=f"obsidian://open?vault={quote(W.v.VAULT.name)}&file={quote(n['path'][:-3], safe='')}")
 

@@ -238,7 +238,7 @@ def test_edit_everything(vault, monkeypatch, capsys):
     with db.tx() as c: i, j = (W.add(c, f"https://a.org/{x}", x)[0] for x in ("One", "Two")); c.execute("UPDATE works SET summary = 'old', search_terms = '{x}', processed_at = now() WHERE id = %s", (i,))
     def row(k=None):
         with db.tx() as c: return cli.details(c, k or i)
-    form = dict(title="One!", subtitle="Sub", url="https://a.org/One", kind="paper", status="read", rating="4", publisher="P", isbn="978-0-19", minutes="12", published="2020", added="2024-01-02", started="2024-01-03", finished="2024-01-04", authors="Ann A\nBob B", summary="new  words\r\nhere", search_terms="a, b ,", topic=["search"])
+    form = dict(title="One!", subtitle="Sub", url="https://a.org/One", kind="paper", status="read", rating="4", publisher="P", isbn="978-0-19", minutes="12", published="2020", added="2024-01-02", started="2024-01-03", finished="2024-01-04", authors="Ann A\nBob B", summary="new  words\r\nhere", search_terms="a, b ,", topic=["search"], set_topics="1")
     save = lambda **k: t.post(f"/item/{i}", data=form | k, headers=H, follow_redirects=False).status_code
     assert save() == 303; w = row()
     assert [str(w[k]) for k in ("title", "subtitle", "kind", "status", "rating", "publisher", "isbn", "minutes", "added", "started", "finished")] == ["One!", "Sub", "paper", "read", "4", "P", "978019", "12", "2024-01-02", "2024-01-03", "2024-01-04"]
@@ -280,3 +280,18 @@ def test_finished_page(vault, monkeypatch):
     post = lambda i, act: t.post("/triage", data=dict(id=i, act=act, back="/finished"), headers={"origin": "http://localhost"}, follow_redirects=False).status_code
     assert post(d, "read") == 303 and ">Dd<" in t.get("/finished").text and ">Dd<" not in t.get("/inbox").text
     assert post(a, "keep") == 303 and ">Aa<" in t.get("/to-read").text and ">Aa<" not in t.get("/finished").text
+
+def test_topics_have_their_own_form(vault, monkeypatch):
+    from starlette.testclient import TestClient
+    from kb import web
+    monkeypatch.setenv("KB_NO_BACKGROUND", "1"); t = TestClient(web.app, base_url="http://localhost"); (vault / "library/ideas/n.md").write_text("n"); sync.sync_all(db.tx)
+    with db.tx() as c: i = W.add(c, "https://a.org/1", "One")[0]; T.assign(c, "work", i, ["search"]); n = c.execute("SELECT id FROM notes").fetchone()["id"]
+    def has(i, what="work"):
+        with db.tx() as c: return {r["path"] for r in c.execute(f"SELECT path FROM {what}_topics JOIN topics ON id = topic_id WHERE {what}_id = %s", (i,))}
+    post = lambda u, **k: t.post(u, data=k, headers={"origin": "http://localhost"}, follow_redirects=False).status_code
+    assert post(f"/item/{i}", title="Renamed") == 303 and has(i) == {"search"}  # saving details leaves topics alone
+    assert post(f"/item/{i}", set_topics="1", topic=["ai/evals"], newtopic="AI/Brand new") == 303 and has(i) == {"ai/evals", "ai/brand-new"}
+    with db.tx() as c: assert c.execute("SELECT title FROM works WHERE id = %s", (i,)).fetchone()["title"] == "Renamed"
+    assert post(f"/item/{i}", set_topics="1") == 303 and has(i) == set() and post(f"/item/{i}", set_topics="1", newtopic="a//b") == 400
+    assert post(f"/note/{n}", set_topics="1", topic=["ai"], newtopic="fresh") == 303 and has(n, "note") == {"ai", "fresh"}
+    h = t.get(f"/item/{i}").text; assert "picktopic" not in h and h.count('value="ai/evals"') == 1 and "picktopic" in t.get("/inbox").text
